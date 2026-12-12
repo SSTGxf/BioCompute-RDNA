@@ -273,3 +273,112 @@ https://gpuopen.com/manuals/rga_manual/
 https://gpuopen.com/rgp/
 [15] Khronos Vulkan query specification:
 https://docs.vulkan.org/spec/latest/chapters/queries.html
+
+
+## 9. v0.9 — bandwidth diagnosis and sustained dispatch
+
+Physical v0.8 results relayed by the collaborator (20 repeats, 1024 cube,
+reported GPU timer, raw logs not independently inspected):
+
+| Measurement | Baseline candidate | Selected v0.8 candidate |
+|---|---:|---:|
+| FP32 GFLOP/s | 601.489 | 866.900 |
+| Native half GFLOP/s | 621.249 | 1166.350 |
+
+Compared with the prior v0.6 session, these represent +23.9% FP32 and
++85.6% native half. The more comparable same-session gains are 1.441x
+and 1.877x. The prior exact-product input limitations still apply.
+Physical v0.8 tests reportedly passed 43/43 in 16.44 seconds.
+The 64 MiB transfer copy reportedly achieved 35.518 GB/s effective
+read+write, median 3.77884 ms, min 1.57576 ms. The minimum implies
+about 85.18 GB/s: substantial run-to-run variation. Neither result
+identifies a DRAM bandwidth bottleneck for GEMM. No actual clocks,
+power readings, profiler counters or selected variant ID were supplied.
+
+### Three-way bandwidth diagnosis
+
+biocompute_stream compares vkCmdCopyBuffer against scalar uint and
+128-bit uvec4 compute copies. The two compute shaders have 128
+invocations per workgroup and grid-stride loops. Vector mode requires
+16-byte elements, naturally aligned at zero descriptor offset; MiB
+sizes meet this condition. Actual vector ISA must be checked with RGA;
+source vector type alone does not guarantee a 128-bit machine load.
+The sweep varies 256/1024/4096 requested groups and reports actual
+dispatch groups (clamped to element count and device limits). Transfer
+mode has no workgroup parameter.
+
+Buffers are separate device-local allocations; report actual memory
+type, heap and flags. Vulkan distinguishes host visibility from
+device locality [16]; host visibility is not proof of system-memory
+placement. A software Vulkan implementation can expose unified memory.
+No inference about PCIe versus GDDR from flags alone.
+
+A standalone poisoned-destination copy is checked bitwise first.
+Then ping-pong copies run in one submission with explicit read/write
+dependencies between passes. Both buffers are validated after each
+timed batch. Timing includes between-pass dependencies but excludes
+allocation, upload, poison fill, readback and CPU validation. Multi-pass
+checks do not independently validate every intermediate copy.
+Report one-pass versus eight-pass intervals and effective read+write
+bytes; higher throughput on a longer batch suggests short-burst
+overhead or clock/cache effects, not a confirmed cause. A faster
+compute path than transfer path suggests path-specific limitations.
+A size-dependent falloff may indicate cache effects. Use RGP and
+clock traces to discriminate explanations. Retain 128 MiB per-buffer
+cap and obey maxStorageBufferRange; no 256 MiB claim.
+
+### GEMM candidates and subgroup controls
+
+Add 64x32 output tile with K depth 16, 64 invocations, 32 output
+accumulators per invocation and 6464 bytes explicit shared storage.
+Ideal FP32 tile input intensity excluding output and cross-tile reuse:
+2*64*32/(4*(64+32)) = 10.67 FLOP/B. Compare against 16x16,
+16x32 and 32x32. Larger tile may spill or reduce wave occupancy.
+The shader's FP16 contract remains unchanged. No automatic
+promotion to the training or linear ABI default.
+
+Optional requested subgroup 32/64 uses VK_EXT_subgroup_size_control
+only if the extension, feature, compute stage and requested limits
+are exposed; unsupported requests explicitly skip (77). This is an
+extension-path implementation under Vulkan 1.1, not exhaustive
+Vulkan 1.3 core feature negotiation. No required full subgroup flag
+is requested. Default driver-selected mode stays available. This
+controls requested GEMM pipeline subgroup width; it does not set
+the GPU clock or independently measure occupancy. AMD describes
+register/LDS resource limits and compiler wave selection [17,18].
+Use RGA for ISA and RGP for live wave occupancy and stalls [19].
+The software path may skip both wave widths; it is not a Navi result.
+
+The tuner optionally records up to 16 dispatches per timing sample,
+with compute write dependencies and device-resident inputs. Every
+candidate must first pass a standalone reference check; the final
+result of each timed batch is also validated. Per-dispatch timings
+are batch interval divided by dispatch count, so they include
+amortized barrier costs. Compare equal timing scopes and batch sizes.
+Not an end-to-end training throughput test.
+
+### Next physical gates
+
+1. Run full CTest on the same RX 5700 XT and compare to the v0.8 build.
+2. Run 64 MiB transfer/scalar/vector, one and eight passes, same
+   sustained clock conditions. Compare against the original single-copy
+   executable with identical bytes. Repeat at 16 and 128 MiB.
+3. Run GEMM default/32/64 (if supported), batch 1 and 8, same inputs,
+   then compare independent sessions. Record min/median/p90 and failures.
+4. Capture actual sustained GPU and memory clocks, junction temperature,
+   board power and RGP/RGA version and counters. The harness records
+   operator notes and raw results but does not automate sensor or ISA
+   collection. No automatic clock changes.
+5. Do not adopt tuned kernels in production training until physical
+   parity and speed are demonstrated on representative training shapes.
+
+[16] Khronos Vulkan memory allocation:
+https://docs.vulkan.org/spec/latest/chapters/memory.html
+[17] AMD RDNA performance guide:
+https://gpuopen.com/learn/rdna-performance-guide/
+[18] AMD occupancy explained:
+https://gpuopen.com/learn/occupancy-explained/
+[19] AMD Radeon GPU Profiler:
+https://gpuopen.com/rgp/
+[20] Khronos subgroup size control:
+https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_subgroup_size_control.html
