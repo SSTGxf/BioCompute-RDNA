@@ -16,7 +16,7 @@ foreach(N 1 15 16 17 256 257)
 endforeach()
 
 # New device-local runtime; retain original executable as the v0.1 baseline.
-foreach(SHADER gemm_rect pack neural)
+foreach(SHADER gemm_rect pack neural gemm_half)
   add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv"
     COMMAND Vulkan::glslc --target-env=vulkan1.1 -O "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}.comp" VERBATIM)
@@ -35,3 +35,10 @@ foreach(MODE gemm packed neural)
 endforeach()
 add_test(NAME invalid_shape COMMAND biocompute_engine gemm 0 4 4 "${CMAKE_CURRENT_BINARY_DIR}" 0)
 set_tests_properties(invalid_shape PROPERTIES WILL_FAIL TRUE)
+add_test(NAME device_copy COMMAND biocompute_engine copy 257 259 1 "${CMAKE_CURRENT_BINARY_DIR}" 0)
+foreach(SHAPE "15,17,19" "33,65,31")
+  string(REPLACE "," ";" DIMS "${SHAPE}")
+  string(REPLACE "," "_" LABEL "${SHAPE}")
+  add_test(NAME native_${LABEL} COMMAND biocompute_engine native ${DIMS} "${CMAKE_CURRENT_BINARY_DIR}" 0)
+  set_tests_properties(native_${LABEL} PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
