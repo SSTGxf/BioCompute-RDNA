@@ -36,13 +36,31 @@ void main() {
     vec4 acc[ROWS];
     for(uint i=0u;i<uint(ROWS);++i) acc[i]=vec4(0.0);
     for(uint t=0u;t<p.k;t+=16u){
-        for(uint i=lane;i<uint(TILE_M)*16u;i+=64u){
-            uint r=i/16u,q=i%16u,ar=baseR+r;
-            sa[r][q]=(ar<p.m && t+q<p.k)?readA(ar*p.k+t+q):0.0;
+        // Aligned even row strides permit one packed word load for two values.
+        // Odd strides retain the scalar path (a pair may cross a row boundary).
+        if((p.flags&1u)!=0u && (p.k&1u)==0u){
+            for(uint i=lane;i<uint(TILE_M)*8u;i+=64u){
+                uint r=i/8u,q=(i%8u)*2u,ar=baseR+r;
+                vec2 v=(ar<p.m && t+q<p.k)?unpackHalf2x16(a[(ar*p.k+t+q)>>1]):vec2(0.0);
+                sa[r][q]=v.x;sa[r][q+1u]=v.y;
+            }
+        } else {
+            for(uint i=lane;i<uint(TILE_M)*16u;i+=64u){
+                uint r=i/16u,q=i%16u,ar=baseR+r;
+                sa[r][q]=(ar<p.m && t+q<p.k)?readA(ar*p.k+t+q):0.0;
+            }
         }
-        for(uint i=lane;i<512u;i+=64u){
-            uint r=i/32u,q=i%32u,bc=baseC+q;
-            sb[r][q]=(t+r<p.k && bc<p.n)?readB((t+r)*p.n+bc):0.0;
+        if((p.flags&1u)!=0u && (p.n&1u)==0u){
+            for(uint i=lane;i<256u;i+=64u){
+                uint r=i/16u,q=(i%16u)*2u,bc=baseC+q;
+                vec2 v=(t+r<p.k && bc<p.n)?unpackHalf2x16(b[((t+r)*p.n+bc)>>1]):vec2(0.0);
+                sb[r][q]=v.x;sb[r][q+1u]=v.y;
+            }
+        } else {
+            for(uint i=lane;i<512u;i+=64u){
+                uint r=i/32u,q=i%32u,bc=baseC+q;
+                sb[r][q]=(t+r<p.k && bc<p.n)?readB((t+r)*p.n+bc):0.0;
+            }
         }
         barrier();
         for(uint j=0u;j<16u;++j){
