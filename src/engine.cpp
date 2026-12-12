@@ -24,7 +24,7 @@ class Engine{
     VkInstance instance{};VkDevice dev{};VkQueue queue{};VkPhysicalDeviceProperties prop{};
     VkPhysicalDeviceMemoryProperties mem{};VkCommandPool pool{};VkCommandBuffer cmd{};
     VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
-    VkDescriptorPool dp{};std::array<VkPipeline,4> pipes{};std::vector<Buf> bufs;
+    VkDescriptorPool dp{};std::array<VkPipeline,5> pipes{};std::vector<Buf> bufs;
     U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{};
 public:
     Engine()=default;Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
@@ -39,7 +39,7 @@ public:
         for(auto& t:bufs){if(t.map)vkUnmapMemory(dev,t.m);if(t.b)vkDestroyBuffer(dev,t.b,nullptr);if(t.m)vkFreeMemory(dev,t.m,nullptr);}
         vkDestroyDevice(dev,nullptr);}if(instance)vkDestroyInstance(instance,nullptr);}
     void init(U idx,const std::filesystem::path& dir,VkDeviceSize staging){
-        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.4";ai.apiVersion=VK_API_VERSION_1_1;
+        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.6";ai.apiVersion=VK_API_VERSION_1_1;
         VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};ic.pApplicationInfo=&ai;
         ck(vkCreateInstance(&ic,nullptr,&instance),"instance");
         U n=0;ck(vkEnumeratePhysicalDevices(instance,&n,nullptr),"device count");req(n>0,"No device");
@@ -75,8 +75,8 @@ public:
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};dl.bindingCount=4;dl.pBindings=bs.data();ck(vkCreateDescriptorSetLayout(dev,&dl,nullptr,&dsl),"layout");
         VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,16};VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pli.setLayoutCount=1;pli.pSetLayouts=&dsl;pli.pushConstantRangeCount=1;pli.pPushConstantRanges=&range;ck(vkCreatePipelineLayout(dev,&pli,nullptr,&pl),"pipeline layout");
         VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,128};VkDescriptorPoolCreateInfo pd{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pd.maxSets=32;pd.poolSizeCount=1;pd.pPoolSizes=&ps;ck(vkCreateDescriptorPool(dev,&pd,nullptr,&dp),"descriptor pool");
-        const char* names[]={"gemm_rect.spv","pack.spv","neural.spv","gemm_half.spv"};
-        for(U i=0;i<(nativeHalf?4u:3u);++i){std::ifstream f(dir/names[i],std::ios::binary|std::ios::ate);req(bool(f),"Cannot open shader");
+        const char* names[]={"gemm_rect.spv","pack.spv","neural.spv","gemm_half.spv","train.spv"};
+        for(U i=0;i<5;++i){if(i==3&&!nativeHalf)continue;std::ifstream f(dir/names[i],std::ios::binary|std::ios::ate);req(bool(f),"Cannot open shader");
             std::streamoff len=f.tellg();req(len>0&&len%4==0&&len<=16*1024*1024,"Invalid shader length");std::vector<U> code(size_t(len)/4);f.seekg(0);req(bool(f.read(reinterpret_cast<char*>(code.data()),len)),"Shader read");req(code[0]==0x07230203u,"Shader magic");
             VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};si.codeSize=code.size()*4;si.pCode=code.data();VkShaderModule sm{};ck(vkCreateShaderModule(dev,&si,nullptr,&sm),"module");
             VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.layout=pl;ci.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=sm;ci.stage.pName="main";
@@ -125,7 +125,7 @@ public:
         barrier(VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT);submit();
         Vec out(size_t(bytes/4));std::memcpy(out.data(),bufs[stage].map,size_t(bytes));return out;}
     void dispatch(U kernel,std::array<size_t,4> ids,P p,U x,U y=1){
-        req(kernel<4&&pipes[kernel]&&x&&y&&x<=prop.limits.maxComputeWorkGroupCount[0]&&y<=prop.limits.maxComputeWorkGroupCount[1],"Dispatch limit");
+        req(kernel<5&&pipes[kernel]&&x&&y&&x<=prop.limits.maxComputeWorkGroupCount[0]&&y<=prop.limits.maxComputeWorkGroupCount[1],"Dispatch limit");
         req(ids[2]!=ids[0]&&ids[2]!=ids[1]&&ids[2]!=ids[3],"Output alias");
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};ai.descriptorPool=dp;ai.descriptorSetCount=1;ai.pSetLayouts=&dsl;
         VkDescriptorSet ds{};ck(vkAllocateDescriptorSets(dev,&ai,&ds),"descriptor set");
@@ -142,6 +142,21 @@ public:
     void neural(size_t a,size_t b,size_t c,U m,U n,U mode){
         auto bytes=uint64_t(m)*n*4;req(m&&n&&mode<=3&&bufs.at(a).size>=bytes&&bufs.at(c).size>=bytes&&(mode!=3||bufs.at(b).size>=bytes),"Neural shape");
         dispatch(2,{a,b,c,a},{m,n,0,mode},m);}
+    void training(size_t a,size_t b,size_t c,size_t d,U m,U n,U k,U mode){
+        auto sz=[&](size_t id){return bufs.at(id).size/4;};
+        req(m&&mode<=5,"Training shape");
+        uint64_t count=m;
+        if(mode==0){count=uint64_t(m)*n;req(n&&sz(a)>=count&&sz(c)>=count,"Transpose shape");}
+        else if(mode==3){count=n;req(n&&sz(a)>=uint64_t(m)*n&&sz(c)>=n,"Bias grad shape");}
+        else{
+            req(sz(a)>=m&&sz(b)>=m&&sz(c)>=m,"Training element count");
+            if(mode>=4){float lr;std::memcpy(&lr,&n,4);req(std::isfinite(lr)&&lr>0&&lr<=1,"Invalid learning rate");}
+            if(mode==5)req(k&&sz(d)>=uint64_t(m)*2&&d!=a&&d!=b&&d!=c,"AdamW state");
+        }
+        req(count<=UINT32_MAX-127,"Training dispatch size");
+        dispatch(4,{a,b,c,d},{m,n,k,mode},U((count+127)/128));
+    }
+    void zero(size_t id){vkCmdFillBuffer(cmd,bufs.at(id).b,0,VK_WHOLE_SIZE,0);}
     bool hasNativeHalf()const{return nativeHalf;}
     void memoryReport(){std::cout<<"allocated_bytes_including_staging="<<allocated<<" allocations="<<bufs.size()<<"\n";}
 };
@@ -159,6 +174,7 @@ static void compare(const Vec& got,const Vec& ref,double atol,double rtol,const 
     std::cout<<name<<" max_passing_abs_error="<<max<<" failures="<<failures<<"\n";req(!failures,"Numerical validation failed");}
 static U parse(const char* s,U max){size_t end=0;auto n=std::stoul(s,&end);req(end==std::strlen(s)&&n<=max,"Invalid numeric argument");return U(n);}
 static double median(std::vector<double> x){std::sort(x.begin(),x.end());return (x[(x.size()-1)/2]+x[x.size()/2])/2;}
+#ifndef BIOCOMPUTE_NO_MAIN
 int main(int argc,char** argv){try{
     req(argc==7,"Usage: biocompute_engine gemm|packed|native|neural|copy M N K shader_dir device_index");
     std::string mode=argv[1];req(mode=="gemm"||mode=="packed"||mode=="native"||mode=="neural"||mode=="copy","Unknown mode");
@@ -231,3 +247,5 @@ int main(int argc,char** argv){try{
     }
     e.memoryReport();std::cout<<"PASS\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+
+#endif
