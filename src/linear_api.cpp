@@ -25,12 +25,12 @@ struct Linear {
     void get(size_t id,float* dst){req(dst,"Null output");auto v=e.download(id);req(std::all_of(v.begin(),v.end(),[](float f){return std::isfinite(f);}),"Nonfinite output");std::copy(v.begin(),v.end(),dst);}
     void forward(const float* X,const float* W,const float* B,float* Y){
         put(x,X,size_t(m)*k);put(w,W,size_t(n)*k);if(B)put(b,B,n);
-        e.begin();e.training(w,w,wt,w,n,k,0,0);e.barrier();
+        e.begin();e.poison(wt);e.poison(y);e.barrier();e.training(w,w,wt,w,n,k,0,0);e.barrier();
         e.gemm(x,wt,y,b,m,n,k,B?2:0);e.barrier();e.submit();get(y,Y);
     }
     void backward(const float* X,const float* W,const float* G,float* DX,float* DW,float* DB){
         put(x,X,size_t(m)*k);put(w,W,size_t(n)*k);put(g,G,size_t(m)*n);
-        e.begin();e.training(g,g,y,g,m,n,0,0);e.barrier();
+        e.begin();e.poison(y);e.poison(dx);e.poison(dw);e.poison(db);e.barrier();e.training(g,g,y,g,m,n,0,0);e.barrier();
         // dX = dY W, dW = dY^T X, db = sum(dY, rows).
         e.gemm(g,w,dx,b,m,k,n,0);e.barrier();
         e.gemm(y,x,dw,b,n,k,m,0);e.barrier();
