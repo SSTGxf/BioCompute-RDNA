@@ -1,4 +1,4 @@
-# BioCompute-RDNA v0.8.0
+# BioCompute-RDNA v0.9.0
 
 Private Vulkan AI compute research for AMD RDNA 1, initially targeting the RX 5700 XT and comparing against the Tesla T4. The integration bridge lives here; BioLLM and Yamanaka repositories remain unchanged.
 
@@ -151,3 +151,35 @@ records actual binary/shader hashes, commit, raw logs, timing and
 operator-attested conditions. It does not change clocks, collect
 telemetry or report hardware counters. No measured speedup on the
 RX 5700 XT for these versions until physical testing.
+
+
+## v0.9 Navi 10 performance laboratory
+
+New 64x32 GEMM candidate, optional feature-gated wave32/wave64 requests,
+1–16 resident dispatches per timing sample, three sustained bandwidth
+paths (transfer, scalar compute, 128-bit vector compute), memory type
+logging and a reproducible profiling sweep. Previous candidates are
+retained. Training and the BioLLM bridge retain their existing kernel
+defaults pending physical parity and measured gains.
+
+Windows Release build from repository root (replace GPU index as needed):
+```powershell
+cmake -S . -B build
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+.\build\Release\biocompute_stream.exe transfer 64 build 0 10 8 1024
+.\build\Release\biocompute_stream.exe scalar 64 build 0 10 8 1024
+.\build\Release\biocompute_stream.exe vector 64 build 0 10 8 1024
+.\build\Release\biocompute_tune.exe fp32 1024 1024 1024 build 0 auto 20 plain 8 0
+.\build\Release\biocompute_tune.exe native 1024 1024 1024 build 0 auto 20 plain 8 0
+python tools/profile_navi.py --build build --device 0 --profile stock --notes "Record actual driver, sustained clocks, power and temperature" --out build/navi-stock.json
+```
+
+On Linux use the single-config executables under build/. The final
+tuner argument is subgroup request 0 (default), 32 or 64; unsupported
+requests skip explicitly. The penultimate argument is dispatch count.
+Repeat with batch=1 for comparison with v0.8. The Python full sweep
+can be lengthy; use --quick --repeats 3 for a smoke and a separate
+output file. See [hardware research section 9](docs/RDNA1-5700XT-RESEARCH.md#9-v09--bandwidth-diagnosis-and-sustained-dispatch).
+No automatic overclock, sensor collection, hardware-counter capture,
+or measured v0.9 hardware speedup is claimed.
