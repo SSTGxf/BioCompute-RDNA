@@ -1,20 +1,23 @@
-# BioCompute-RDNA v0.1
+# BioCompute-RDNA v0.4.0
 
-Private research project for native Vulkan AI compute acceleration on AMD RDNA 1. Initial target: RX 5700 XT, compared with Tesla T4. Separate from BioLLM; no biological data, credentials or pretrained weights are included.
+Private Vulkan AI compute research for AMD RDNA 1, initially targeting the RX 5700 XT and comparing against the Tesla T4. BioLLM and Yamanaka are unchanged.
 
-## Current implementation
+## Milestones included
 
-- Native C++17 Vulkan 1.1 compute host and device selection.
-- Shared-memory tiled FP32 matrix multiplication with partial-tile support.
-- Host-coherent buffers, explicit synchronization and GPU timestamp timing.
-- Two warmups, ten measured dispatches, median GPU and submit/wait timing.
-- Nonfinite-output detection on every dispatch; double-precision CPU reference for every final output element.
-- CTest cases for dimensions 1, 15, 16, 17, 256 and 257.
-- Linux software-Vulkan CI using Mesa Lavapipe. This checks numerical functionality, not RX 5700 XT performance.
+| Version | Implemented |
+|---|---|
+| 0.1 | Original square FP32 benchmark, retained as biocompute |
+| 0.2 | Device-local buffers, reusable host-coherent staging, rectangular register-tiled FP32 GEMM, device limits and heap reporting, device copy bandwidth |
+| 0.3 | Packed binary16 inputs, independent bit-pattern check, FP32 accumulation, optional native FP16 multiplication with FP32 accumulation |
+| 0.4 | Fused linear+bias+ReLU, GELU, residual addition, stable row softmax, row layer normalization, multi-dispatch forward graph with reusable tensors |
+
+The newer runtime uses 64-lane workgroups, 16x16 shared tiles with padding and four FP32 output accumulators per lane. It prefers non-host-visible device-local memory where available. This is an optimization candidate, not proof of RDNA-specific peak utilization. It reports actual allocated bytes including staging, not total VRAM usage or current free memory.
+
+Native FP16 requires the Vulkan 1.1 KHR shader float16/int8 extension and shaderFloat16 feature. On devices where this path is not exposed, native mode explicitly skips (exit 77); packed mode still uses binary16 storage and FP32 arithmetic without requiring native FP16. Native mode rounds each multiplication to binary16 before FP32 accumulation. It is not equivalent to tensor-core mixed precision. Packed test inputs are multiples of 1/1024; native tests use multiples of 1/16 so products are exactly representable. More demanding rounding, overflow and underflow tests are required before training.
 
 ## Build
 
-Install the Vulkan SDK (including glslc), a Vulkan-capable driver, CMake 3.24+ and a C++17 compiler. On Windows use a Visual Studio developer shell.
+Install a current Vulkan SDK with glslc, GPU driver, CMake 3.24+ and C++17 compiler. On Windows run a Visual Studio developer shell.
 
 ```sh
 cmake -S . -B build
@@ -22,28 +25,30 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-From the repository root, Windows:
+Windows, from the repository root:
 
 ```powershell
 .\build\Release\biocompute.exe 256 .\build\matmul.spv 0
-.\build\Release\biocompute.exe 257 .\build\matmul.spv 0
+.\build\Release\biocompute_engine.exe gemm 256 256 256 build 0
+.\build\Release\biocompute_engine.exe packed 256 256 256 build 0
+.\build\Release\biocompute_engine.exe native 256 256 256 build 0
+.\build\Release\biocompute_engine.exe neural 33 65 31 build 0
+.\build\Release\biocompute_engine.exe copy 1024 1024 1 build 0
 ```
 
-Linux with a single-config generator:
+On Linux with a single-config generator use `./build/biocompute_engine` and the same arguments. Replace device index 0 with the actual RX 5700 XT index printed at startup. For the original benchmark use the same device and dimensions.
 
-```sh
-./build/biocompute 256 build/matmul.spv 0
-./build/biocompute 257 build/matmul.spv 0
-```
+New CLI: `biocompute_engine MODE M N K shader_dir device_index`. Dimensions 1–1024 (reference validation cost). Modes:
+- gemm: FP32 rectangular matrix multiplication.
+- packed: FP16 input storage, FP32 multiplication and accumulation.
+- native: FP16 multiplication, FP32 accumulation when supported.
+- neural: FP32 GEMM, fused bias/ReLU and a device-resident linear/GELU/residual/layernorm/softmax forward graph. Layernorm has no learned affine terms.
+- copy: device-local M*N float copy; K is a positive unused placeholder.
 
-Arguments: square matrix dimension (1–1024), SPIR-V path, Vulkan device index. The executable prints detected devices; choose the target GPU index rather than assuming 0. CTest uses index 0. GPU timing is the measured device execution scope, excluding initial allocation and input upload; host submit/wait is also reported. The host-visible memory design is a correctness baseline, not an optimized device-local implementation.
+All GEMM and copy benchmarks check every repetition against independent CPU references, with two warmups and ten timed repetitions. GPU timestamp and submit/wait timings are reported separately; upload/readback and host reference are excluded from GEMM timing. Copy effective read+write bandwidth is 2*bytes/time, not a guaranteed measurement of external GDDR bandwidth (cache and driver behavior matter). Small shapes are for correctness, not sustained GPU performance.
 
-## Research roadmap
+CI uses Mesa Lavapipe software Vulkan on Linux, including odd/partial tile dimensions, odd packed tails, neural graph reference, extreme softmax, copy and invalid shape tests. Native FP16 tests may skip if unavailable. These tests do not establish Windows driver compatibility or physical GPU speed.
 
-1. Establish stock-clock numerical correctness on real RDNA 1 and T4 hardware.
-2. Add device-local storage, staging, rectangular GEMM, separate transfer benchmarks, optimized register/shared-memory tiling and capability-based tuning.
-3. Add packed FP16 when hardware supports it, FP32 accumulation, fused operations, and numerical checks against PyTorch.
-4. Build tensor storage and memory reuse, forward/backward operators and optimizer support. Validate gradients and complete training steps before isolated BioLLM integration.
-5. Compare stock and stable overclocked RX 5700 XT against T4 with identical shapes, datasets, precision and training targets. Report throughput, wall time, VRAM, power, clocks, numerical failures and convergence. Separate comparable Vulkan FP32 tests from optimized CUDA tensor-core tests.
+## Remaining research
 
-Do not overclock automatically. Record actual sustained clocks and reject unstable results. No hardware speed advantage, training acceleration, or working full training backend is claimed in v0.1. Yamanaka's current CPU pipeline remains unchanged.
+First benchmark stock RX 5700 XT, then a separately stability-tested overclock. Never overclock automatically. Record sustained clocks, power, temperatures, driver, shape and precision. Compare with T4 using identical Vulkan shapes and separately optimized CUDA reference. Larger buffers, timing distributions, training-specific shapes, affine normalization, attention, autograd, backward operators, optimizer updates and PyTorch parity remain future work. No complete training engine, BioLLM integration, or T4 performance win is claimed yet.
