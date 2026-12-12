@@ -1,0 +1,17 @@
+#version 450
+#ifndef VECTOR
+#define VECTOR 0
+#endif
+layout(local_size_x=128) in;
+#if VECTOR
+layout(std430,set=0,binding=0) readonly buffer A { uvec4 a[]; };
+layout(std430,set=0,binding=2) writeonly buffer C { uvec4 c[]; };
+#else
+layout(std430,set=0,binding=0) readonly buffer A { uint a[]; };
+layout(std430,set=0,binding=2) writeonly buffer C { uint c[]; };
+#endif
+layout(push_constant) uniform Params { uint count,n,k,flags; } p;
+void main(){
+    uint stride=gl_NumWorkGroups.x*gl_WorkGroupSize.x;
+    for(uint i=gl_GlobalInvocationID.x;i<p.count;i+=stride) c[i]=a[i];
+}
