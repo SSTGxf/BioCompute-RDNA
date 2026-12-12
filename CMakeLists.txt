@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(BioComputeRDNA VERSION 0.7.0 LANGUAGES CXX)
+project(BioComputeRDNA VERSION 0.8.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Vulkan REQUIRED COMPONENTS glslc)
@@ -83,3 +83,11 @@ foreach(MODE fp32 packed native)
 endforeach()
 add_test(NAME tune_bias_relu COMMAND biocompute_tune fp32 37 53 29 "${CMAKE_CURRENT_BINARY_DIR}" 0 auto 3 relu)
 add_test(NAME tune_packed_bias COMMAND biocompute_tune packed 17 35 9 "${CMAKE_CURRENT_BINARY_DIR}" 0 auto 3 bias)
+
+# v0.8 bandwidth profiling and reproducible benchmark smoke.
+add_executable(biocompute_bandwidth src/bandwidth.cpp)
+target_link_libraries(biocompute_bandwidth PRIVATE Vulkan::Vulkan)
+add_dependencies(biocompute_bandwidth engine_shaders)
+add_test(NAME bandwidth_1MiB COMMAND biocompute_bandwidth 1 "${CMAKE_CURRENT_BINARY_DIR}" 0 3)
+add_test(NAME bandwidth_invalid COMMAND biocompute_bandwidth 0 "${CMAKE_CURRENT_BINARY_DIR}" 0 3)
+set_tests_properties(bandwidth_invalid PROPERTIES WILL_FAIL TRUE)
