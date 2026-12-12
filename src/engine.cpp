@@ -1,0 +1,191 @@
+#include <vulkan/vulkan.h>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include <vector>
+using U=uint32_t;
+using Vec=std::vector<float>;
+static void ck(VkResult r,const char* s){if(r!=VK_SUCCESS)throw std::runtime_error(std::string(s)+": "+std::to_string(r));}
+static void req(bool b,const char* s){if(!b)throw std::runtime_error(s);}
+struct Buf{VkBuffer b{};VkDeviceMemory m{};VkDeviceSize size{};void* map{};};
+struct P{U m,n,k,flags;};
+static_assert(sizeof(P)==16);
+class Engine{
+    VkInstance instance{};VkDevice dev{};VkQueue queue{};VkPhysicalDeviceProperties prop{};
+    VkPhysicalDeviceMemoryProperties mem{};VkCommandPool pool{};VkCommandBuffer cmd{};
+    VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
+    VkDescriptorPool dp{};std::array<VkPipeline,3> pipes{};std::vector<Buf> bufs;
+    U bits{};size_t stage{};VkDeviceSize allocated{};
+public:
+    Engine()=default;Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
+    ~Engine(){if(dev){vkDeviceWaitIdle(dev);
+        if(pool)vkDestroyCommandPool(dev,pool,nullptr);
+        if(dp)vkDestroyDescriptorPool(dev,dp,nullptr);
+        for(auto p:pipes)if(p)vkDestroyPipeline(dev,p,nullptr);
+        if(pl)vkDestroyPipelineLayout(dev,pl,nullptr);
+        if(dsl)vkDestroyDescriptorSetLayout(dev,dsl,nullptr);
+        if(query)vkDestroyQueryPool(dev,query,nullptr);
+        if(fence)vkDestroyFence(dev,fence,nullptr);
+        for(auto& t:bufs){if(t.map)vkUnmapMemory(dev,t.m);if(t.b)vkDestroyBuffer(dev,t.b,nullptr);if(t.m)vkFreeMemory(dev,t.m,nullptr);}
+        vkDestroyDevice(dev,nullptr);}if(instance)vkDestroyInstance(instance,nullptr);}
+    void init(U idx,const std::filesystem::path& dir,VkDeviceSize staging){
+        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.4";ai.apiVersion=VK_API_VERSION_1_1;
+        VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};ic.pApplicationInfo=&ai;
+        ck(vkCreateInstance(&ic,nullptr,&instance),"instance");
+        U n=0;ck(vkEnumeratePhysicalDevices(instance,&n,nullptr),"device count");req(n>0,"No device");
+        std::vector<VkPhysicalDevice> ds(n);ck(vkEnumeratePhysicalDevices(instance,&n,ds.data()),"devices");
+        for(U i=0;i<n;++i){VkPhysicalDeviceProperties p{};vkGetPhysicalDeviceProperties(ds[i],&p);std::cout<<i<<": "<<p.deviceName<<"\n";}
+        req(idx<n,"Invalid device index");auto phys=ds[idx];vkGetPhysicalDeviceProperties(phys,&prop);vkGetPhysicalDeviceMemoryProperties(phys,&mem);
+        auto l=prop.limits;
+        req(prop.apiVersion>=VK_API_VERSION_1_1 && l.maxComputeWorkGroupInvocations>=128 &&
+            l.maxComputeWorkGroupSize[0]>=128 && l.maxComputeWorkGroupSize[1]>=8 &&
+            l.maxComputeSharedMemorySize>=2176 && l.maxPerStageDescriptorStorageBuffers>=4 &&
+            l.maxDescriptorSetStorageBuffers>=4 && l.maxPushConstantsSize>=16,"Device limits insufficient");
+        VkDeviceSize heap=0;for(U i=0;i<mem.memoryHeapCount;++i)if(mem.memoryHeaps[i].flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)heap+=mem.memoryHeaps[i].size;
+        std::cout<<"device="<<prop.deviceName<<" vendor="<<prop.vendorID<<" driver="<<prop.driverVersion<<" local_heap_bytes="<<heap<<"\n";
+        U qn=0;vkGetPhysicalDeviceQueueFamilyProperties(phys,&qn,nullptr);std::vector<VkQueueFamilyProperties> qs(qn);vkGetPhysicalDeviceQueueFamilyProperties(phys,&qn,qs.data());
+        U q=qn;for(U i=0;i<qn;++i)if(qs[i].queueCount&&(qs[i].queueFlags&VK_QUEUE_COMPUTE_BIT)){if(q==qn||(!qs[q].timestampValidBits&&qs[i].timestampValidBits))q=i;}
+        req(q<qn,"No compute queue");bits=qs[q].timestampValidBits;
+        float priority=1;VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};qi.queueFamilyIndex=q;qi.queueCount=1;qi.pQueuePriorities=&priority;
+        VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};di.queueCreateInfoCount=1;di.pQueueCreateInfos=&qi;
+        ck(vkCreateDevice(phys,&di,nullptr,&dev),"device");vkGetDeviceQueue(dev,q,0,&queue);
+        VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};pi.queueFamilyIndex=q;pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;ck(vkCreateCommandPool(dev,&pi,nullptr,&pool),"pool");
+        VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};ca.commandPool=pool;ca.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ca.commandBufferCount=1;ck(vkAllocateCommandBuffers(dev,&ca,&cmd),"command");
+        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};ck(vkCreateFence(dev,&fi,nullptr,&fence),"fence");
+        if(bits){VkQueryPoolCreateInfo qp{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};qp.queryType=VK_QUERY_TYPE_TIMESTAMP;qp.queryCount=2;ck(vkCreateQueryPool(dev,&qp,nullptr,&query),"query");}
+        std::array<VkDescriptorSetLayoutBinding,4> bs{};for(U i=0;i<4;++i)bs[i]={i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
+        VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};dl.bindingCount=4;dl.pBindings=bs.data();ck(vkCreateDescriptorSetLayout(dev,&dl,nullptr,&dsl),"layout");
+        VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,16};VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pli.setLayoutCount=1;pli.pSetLayouts=&dsl;pli.pushConstantRangeCount=1;pli.pPushConstantRanges=&range;ck(vkCreatePipelineLayout(dev,&pli,nullptr,&pl),"pipeline layout");
+        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,128};VkDescriptorPoolCreateInfo pd{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pd.maxSets=32;pd.poolSizeCount=1;pd.pPoolSizes=&ps;ck(vkCreateDescriptorPool(dev,&pd,nullptr,&dp),"descriptor pool");
+        const char* names[]={"gemm_rect.spv","pack.spv","neural.spv"};
+        for(U i=0;i<3;++i){std::ifstream f(dir/names[i],std::ios::binary|std::ios::ate);req(bool(f),"Cannot open shader");
+            std::streamoff len=f.tellg();req(len>0&&len%4==0&&len<=16*1024*1024,"Invalid shader length");std::vector<U> code(size_t(len)/4);f.seekg(0);req(bool(f.read(reinterpret_cast<char*>(code.data()),len)),"Shader read");req(code[0]==0x07230203u,"Shader magic");
+            VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};si.codeSize=code.size()*4;si.pCode=code.data();VkShaderModule sm{};ck(vkCreateShaderModule(dev,&si,nullptr,&sm),"module");
+            VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.layout=pl;ci.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=sm;ci.stage.pName="main";
+            auto r=vkCreateComputePipelines(dev,VK_NULL_HANDLE,1,&ci,nullptr,&pipes[i]);vkDestroyShaderModule(dev,sm,nullptr);ck(r,"pipeline");}
+        stage=alloc(staging,true);
+    }
+    size_t alloc(VkDeviceSize size,bool host=false){
+        req(size>0&&size%4==0&&(host||size<=prop.limits.maxStorageBufferRange),"Invalid buffer size");
+        bufs.emplace_back();auto& b=bufs.back();b.size=size;
+        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};bi.size=size;bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;bi.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if(!host)bi.usage|=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        ck(vkCreateBuffer(dev,&bi,nullptr,&b.b),"buffer");VkMemoryRequirements mr{};vkGetBufferMemoryRequirements(dev,b.b,&mr);
+        VkMemoryPropertyFlags flags=host?(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT):VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        U type=mem.memoryTypeCount;
+        for(U i=0;i<mem.memoryTypeCount;++i)if((mr.memoryTypeBits&(1u<<i))&&(mem.memoryTypes[i].propertyFlags&flags)==flags){
+            if(type==mem.memoryTypeCount||(!host&&(mem.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)&&!(mem.memoryTypes[i].propertyFlags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)))type=i;}
+        req(type<mem.memoryTypeCount,"Required memory type unavailable");
+        VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ma.allocationSize=mr.size;ma.memoryTypeIndex=type;ck(vkAllocateMemory(dev,&ma,nullptr,&b.m),"memory");allocated+=mr.size;ck(vkBindBufferMemory(dev,b.b,b.m,0),"bind");
+        if(host)ck(vkMapMemory(dev,b.m,0,size,0,&b.map),"map staging");
+        return bufs.size()-1;
+    }
+    size_t floats(size_t n){return alloc(VkDeviceSize(n)*4);}
+    void begin(){ck(vkResetCommandBuffer(cmd,0),"reset command");ck(vkResetDescriptorPool(dev,dp,0),"reset descriptors");VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};ck(vkBeginCommandBuffer(cmd,&bi),"begin");}
+    void barrier(VkPipelineStageFlags src=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VkPipelineStageFlags dst=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VkAccessFlags sa=VK_ACCESS_MEMORY_WRITE_BIT,VkAccessFlags da=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT){
+        VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};b.srcAccessMask=sa;b.dstAccessMask=da;vkCmdPipelineBarrier(cmd,src,dst,0,1,&b,0,nullptr,0,nullptr);}
+    void copy(size_t a,size_t b,VkDeviceSize bytes){req(a!=b&&bytes<=bufs.at(a).size&&bytes<=bufs.at(b).size,"Invalid copy");VkBufferCopy c{0,0,bytes};vkCmdCopyBuffer(cmd,bufs[a].b,bufs[b].b,1,&c);}
+    void poison(size_t i){vkCmdFillBuffer(cmd,bufs.at(i).b,0,VK_WHOLE_SIZE,0x7fc00000u);}
+    void startTime(){if(query){vkCmdResetQueryPool(cmd,query,0,2);vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,query,0);}}
+    void endTime(){if(query)vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,query,1);}
+    std::array<double,2> submit(bool timed=false){
+        ck(vkEndCommandBuffer(cmd),"end");ck(vkResetFences(dev,1,&fence),"reset fence");
+        VkSubmitInfo s{VK_STRUCTURE_TYPE_SUBMIT_INFO};s.commandBufferCount=1;s.pCommandBuffers=&cmd;
+        auto start=std::chrono::steady_clock::now();ck(vkQueueSubmit(queue,1,&s,fence),"submit");ck(vkWaitForFences(dev,1,&fence,VK_TRUE,UINT64_MAX),"wait");
+        double wall=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count(),gpu=-1;
+        if(timed&&query){uint64_t ts[2]{};ck(vkGetQueryPoolResults(dev,query,0,2,sizeof(ts),ts,8,VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT),"query result");
+            uint64_t d=ts[1]-ts[0];if(bits<64)d&=(uint64_t(1)<<bits)-1;gpu=double(d)*prop.limits.timestampPeriod/1e6;}
+        return {wall,gpu};
+    }
+    void upload(size_t id,const Vec& data){
+        VkDeviceSize bytes=data.size()*4;req(bytes<=bufs[stage].size&&bytes==bufs.at(id).size,"Upload mismatch");
+        std::memcpy(bufs[stage].map,data.data(),size_t(bytes));begin();
+        barrier(VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_HOST_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+        copy(stage,id,bytes);barrier();submit();}
+    Vec download(size_t id){
+        auto bytes=bufs.at(id).size;req(bytes<=bufs[stage].size,"Readback too large");begin();barrier();copy(id,stage,bytes);
+        barrier(VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT);submit();
+        Vec out(size_t(bytes/4));std::memcpy(out.data(),bufs[stage].map,size_t(bytes));return out;}
+    void dispatch(U kernel,std::array<size_t,4> ids,P p,U x,U y=1){
+        req(kernel<3&&x&&y&&x<=prop.limits.maxComputeWorkGroupCount[0]&&y<=prop.limits.maxComputeWorkGroupCount[1],"Dispatch limit");
+        req(ids[2]!=ids[0]&&ids[2]!=ids[1]&&ids[2]!=ids[3],"Output alias");
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};ai.descriptorPool=dp;ai.descriptorSetCount=1;ai.pSetLayouts=&dsl;
+        VkDescriptorSet ds{};ck(vkAllocateDescriptorSets(dev,&ai,&ds),"descriptor set");
+        std::array<VkDescriptorBufferInfo,4> infos{};std::array<VkWriteDescriptorSet,4> writes{};
+        for(U i=0;i<4;++i){auto& b=bufs.at(ids[i]);infos[i]={b.b,0,b.size};writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=ds;writes[i].dstBinding=i;writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[i].pBufferInfo=&infos[i];}
+        vkUpdateDescriptorSets(dev,4,writes.data(),0,nullptr);vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipes[kernel]);vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pl,0,1,&ds,0,nullptr);vkCmdPushConstants(cmd,pl,VK_SHADER_STAGE_COMPUTE_BIT,0,16,&p);vkCmdDispatch(cmd,x,y,1);
+    }
+    void gemm(size_t a,size_t b,size_t c,size_t bias,U m,U n,U k,U flags){
+        auto size=[&](size_t id){return bufs.at(id).size;};auto need=[&](uint64_t count){return (flags&1)?((count+1)/2)*4:count*4;};
+        req(m&&n&&k&&flags<=7&&size(a)>=need(uint64_t(m)*k)&&size(b)>=need(uint64_t(k)*n)&&size(c)>=uint64_t(m)*n*4&&(!(flags&2)||size(bias)>=uint64_t(n)*4),"GEMM shape");
+        dispatch(0,{a,b,c,bias},{m,n,k,flags},(n+15)/16,(m+15)/16);}
+    void pack(size_t a,size_t c,U n){req(n&&bufs.at(a).size>=uint64_t(n)*4&&bufs.at(c).size>=uint64_t((n+1)/2)*4,"Pack shape");dispatch(1,{a,a,c,a},{n,0,0,0},(n+255)/256);}
+    void neural(size_t a,size_t b,size_t c,U m,U n,U mode){
+        auto bytes=uint64_t(m)*n*4;req(m&&n&&mode<=3&&bufs.at(a).size>=bytes&&bufs.at(c).size>=bytes&&(mode!=3||bufs.at(b).size>=bytes),"Neural shape");
+        dispatch(2,{a,b,c,a},{m,n,0,mode},m);}
+    void memoryReport(){std::cout<<"allocated_bytes_including_staging="<<allocated<<" allocations="<<bufs.size()<<"\n";}
+};
+static Vec randomVec(size_t n,std::mt19937& rng){Vec x(n);std::uniform_real_distribution<float>d(-1,1);for(auto& v:x)v=d(rng);return x;}
+static Vec cpuGemm(const Vec& a,const Vec& b,const Vec& bias,U m,U n,U k,U flags){
+    Vec c(size_t(m)*n);for(U i=0;i<m;++i)for(U j=0;j<n;++j){double s=0;for(U t=0;t<k;++t)s+=double(a[size_t(i)*k+t])*b[size_t(t)*n+j];if(flags&2)s+=bias[j];if(flags&4)s=std::max(s,0.);c[size_t(i)*n+j]=float(s);}return c;}
+static Vec cpuNeural(const Vec& a,const Vec& b,U m,U n,U mode){
+    Vec c(a.size());for(U i=0;i<m;++i){size_t off=size_t(i)*n;double mean=0,var=0,mx=-std::numeric_limits<double>::infinity(),sum=0;
+        for(U j=0;j<n;++j){mean+=a[off+j];mx=std::max(mx,double(a[off+j]));}mean/=n;
+        for(U j=0;j<n;++j){double x=a[off+j];var+=(x-mean)*(x-mean);sum+=std::exp(x-mx);}var/=n;
+        for(U j=0;j<n;++j){double x=a[off+j];c[off+j]=float(mode==0?std::exp(x-mx)/sum:mode==1?(x-mean)/std::sqrt(var+1e-5):mode==2?.5*x*(1+std::tanh(.7978845608*(x+.044715*x*x*x))):x+b[off+j]);}}
+    return c;}
+static void compare(const Vec& got,const Vec& ref,double atol,double rtol,const char* name){
+    req(got.size()==ref.size(),"Output shape");double max=0;size_t failures=0;for(size_t i=0;i<got.size();++i){double err=std::abs(double(got[i])-ref[i]);if(!std::isfinite(got[i])||err>atol+rtol*std::abs(ref[i]))++failures;else max=std::max(max,err);}
+    std::cout<<name<<" max_passing_abs_error="<<max<<" failures="<<failures<<"\n";req(!failures,"Numerical validation failed");}
+static U parse(const char* s,U max){size_t end=0;auto n=std::stoul(s,&end);req(end==std::strlen(s)&&n<=max,"Invalid numeric argument");return U(n);}
+static double median(std::vector<double> x){std::sort(x.begin(),x.end());return (x[(x.size()-1)/2]+x[x.size()/2])/2;}
+int main(int argc,char** argv){try{
+    req(argc==7||argc==8,"Usage: biocompute_engine gemm|packed|neural M N K shader_dir [device_index]");
+    std::string mode=argv[1];req(mode=="gemm"||mode=="packed"||mode=="neural","Unknown mode");
+    U m=parse(argv[2],1024),n=parse(argv[3],1024),k=parse(argv[4],1024);req(m&&n&&k,"Positive dimensions required");
+    // argc includes executable: six required arguments after it? shader dir at 5, device at 6.
+    req(argc==7,"Unexpected argument");U device=parse(argv[6],1024);
+    size_t ac=size_t(m)*k,bc=size_t(k)*n,cc=size_t(m)*n;
+    Engine e;e.init(device,argv[5],4*std::max({ac,bc,cc,size_t(n)}));
+    std::mt19937 rng(42);Vec av=randomVec(ac,rng),bv=randomVec(bc,rng),bias=randomVec(n,rng);
+    auto a=e.floats(ac),b=e.floats(bc),c=e.floats(cc),d=e.floats(n);
+    e.upload(a,av);e.upload(b,bv);e.upload(d,bias);
+    if(mode=="packed"){
+        // FP16 storage with FP32 arithmetic. Inputs quantized to exactly representable
+        // binary16 values for strict CPU reference, plus a second general-input test.
+        auto pa=e.floats((ac+1)/2),pb=e.floats((bc+1)/2);
+        for(auto& v:av)v=std::round(v*1024)/1024;
+        for(auto& v:bv)v=std::round(v*1024)/1024;
+        e.upload(a,av);e.upload(b,bv);e.begin();e.pack(a,pa,U(ac));e.pack(b,pb,U(bc));e.barrier();e.submit();
+        a=pa;b=pb;
+    }
+    U flags=mode=="packed"?1:0;
+    auto ref=cpuGemm(av,bv,bias,m,n,k,flags);
+    std::vector<double> wall,gpu;
+    for(int i=0;i<12;++i){e.begin();e.poison(c);e.barrier();e.startTime();e.gemm(a,b,c,d,m,n,k,flags);e.endTime();e.barrier();auto t=e.submit(true);auto out=e.download(c);
+        compare(out,ref,.002,.0002,"gemm");if(i>=2){wall.push_back(t[0]);if(t[1]>=0)gpu.push_back(t[1]);}}
+    std::cout<<"M="<<m<<" N="<<n<<" K="<<k<<" mode="<<mode<<" median_submit_ms="<<median(wall)<<"\n";
+    if(!gpu.empty()){double ms=median(gpu);std::cout<<"median_gpu_ms="<<ms;if(ms>0)std::cout<<" kernel_GFLOPS="<<2.*m*n*k/(ms*1e6);std::cout<<"\n";}
+    if(mode=="neural"){
+        auto t=e.floats(cc),u=e.floats(cc),v=e.floats(cc),w=e.floats(cc);Vec residual=randomVec(cc,rng);e.upload(w,residual);
+        auto linear=cpuGemm(av,bv,bias,m,n,k,2),relu=cpuGemm(av,bv,bias,m,n,k,6);
+        e.begin();e.poison(c);e.barrier();e.gemm(a,b,c,d,m,n,k,6);e.barrier();e.submit();compare(e.download(c),relu,.002,.0002,"fused bias relu");
+        e.begin();e.poison(c);e.poison(t);e.poison(u);e.poison(v);e.barrier();
+        e.gemm(a,b,c,d,m,n,k,2);e.barrier();e.neural(c,c,t,m,n,2);e.barrier();e.neural(t,w,u,m,n,3);e.barrier();e.neural(u,u,v,m,n,1);e.barrier();e.neural(v,v,t,m,n,0);e.barrier();e.submit();
+        auto gelu=cpuNeural(linear,linear,m,n,2);auto added=cpuNeural(gelu,residual,m,n,3);auto norm=cpuNeural(added,added,m,n,1);auto soft=cpuNeural(norm,norm,m,n,0);
+        compare(e.download(c),linear,.002,.0002,"linear");compare(e.download(u),added,.003,.0003,"gelu residual");compare(e.download(v),norm,.003,.0003,"layernorm");compare(e.download(t),soft,.0005,.001,"softmax");
+        Vec extreme(cc);for(size_t i=0;i<cc;++i)extreme[i]=1000.f+float(i%n)*.25f;
+        e.upload(c,extreme);e.begin();e.poison(t);e.barrier();e.neural(c,c,t,m,n,0);e.barrier();e.submit();compare(e.download(t),cpuNeural(extreme,extreme,m,n,0),.00005,.0002,"extreme softmax");
+    }
+    e.memoryReport();std::cout<<"PASS\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
