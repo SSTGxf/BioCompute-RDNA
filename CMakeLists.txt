@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.24)
+project(BioComputeRDNA VERSION 0.1.0 LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(Vulkan REQUIRED COMPONENTS glslc)
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/matmul.spv"
+  COMMAND Vulkan::glslc -O "${CMAKE_CURRENT_SOURCE_DIR}/shaders/matmul.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/matmul.spv"
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/matmul.comp" VERBATIM)
+add_custom_target(shaders ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/matmul.spv")
+add_executable(biocompute src/main.cpp)
+target_link_libraries(biocompute PRIVATE Vulkan::Vulkan)
+add_dependencies(biocompute shaders)
+enable_testing()
+foreach(N 1 15 16 17 256 257)
+  add_test(NAME gemm_${N} COMMAND biocompute ${N} "${CMAKE_CURRENT_BINARY_DIR}/matmul.spv" 0)
+endforeach()
