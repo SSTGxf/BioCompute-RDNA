@@ -1,0 +1,9 @@
+#version 450
+layout(local_size_x=128) in;
+layout(std430,set=0,binding=0) readonly buffer A { float a[]; };
+layout(std430,set=0,binding=2) writeonly buffer C { uint c[]; };
+layout(push_constant) uniform Params { uint m,n,k,flags; } p;
+void main(){
+    uint i=gl_GlobalInvocationID.x*2u;
+    if(i<p.m) c[i/2u]=packHalf2x16(vec2(a[i],i+1u<p.m?a[i+1u]:0.0));
+}
