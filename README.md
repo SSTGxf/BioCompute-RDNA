@@ -1,4 +1,4 @@
-# BioCompute-RDNA v0.6.0
+# BioCompute-RDNA v0.8.0
 
 Private Vulkan AI compute research for AMD RDNA 1, initially targeting the RX 5700 XT and comparing against the Tesla T4. The integration bridge lives here; BioLLM and Yamanaka repositories remain unchanged.
 
@@ -12,6 +12,8 @@ Private Vulkan AI compute research for AMD RDNA 1, initially targeting the RX 57
 | 0.4 | Fused linear+bias+ReLU, GELU, residual addition, stable row softmax, row layer normalization, multi-dispatch forward graph with reusable tensors |
 | 0.5 | FP32 transpose, ReLU/MSE gradients, bias reduction, SGD and fixed-hyperparameter AdamW kernels; two-layer MLP training graph with CPU parity |
 | 0.6 | C ABI for linear forward/backward; opt-in PyTorch autograd adapter preserving tied parameters and state_dict keys; BioGPT smoke script |
+| 0.7 | Opt-in 16x32 and 32x32 register-blocked GEMM candidates, FP32/packed/native modes, numerical parity and fused epilogue checks |
+| 0.8 | Aligned packed-word loading, shape-specific candidate benchmarking, timing percentiles, 1–128 MiB verified copy profiler, JSON evidence harness and RX 5700 XT research documentation |
 
 The newer runtime uses 64-lane workgroups, 16x16 shared tiles with padding and four FP32 output accumulators per lane. It prefers non-host-visible device-local memory where available. This is an optimization candidate, not proof of RDNA-specific peak utilization. It reports actual allocated bytes including staging, not total VRAM usage or current free memory.
 
@@ -112,3 +114,40 @@ training entrypoint or frozen Yamanaka research pipeline.
 ## Remaining research
 
 First benchmark stock RX 5700 XT, then a separately stability-tested overclock. Never overclock automatically. Record sustained clocks, power, temperatures, driver, shape and precision. Compare with T4 using identical Vulkan shapes and separately optimized CUDA reference. Larger buffers, timing distributions, persistent transformer tensors, affine normalization, attention/backward, embeddings, mixed-precision training, checkpoint integration and full-model parity remain future work. The limited linear bridge is not full-model GPU training. No T4 performance win is claimed.
+
+
+## v0.7/v0.8 optimization laboratory
+
+Read [RDNA 1 / RX 5700 XT research](docs/RDNA1-5700XT-RESEARCH.md)
+for architecture, theoretical limits, roofline calculations, prior
+reported hardware baseline, profiling tools, precise numerical
+contracts, benchmark protocol, remaining experiments and sources.
+
+Build Release as above. Run the numerical suite first. CTest defaults
+to device 0, so confirm that it is the intended GPU on multi-GPU PCs.
+Then from the repository root on Windows:
+
+```powershell
+.\build\Release\biocompute_tune.exe fp32 1024 1024 1024 build 0 auto 15
+.\build\Release\biocompute_tune.exe packed 1024 1024 1024 build 0 auto 15
+.\build\Release\biocompute_tune.exe native 1024 1024 1024 build 0 auto 15
+.\build\Release\biocompute_bandwidth.exe 64 build 0 15
+python tools/benchmark_rdna.py --build build --device 0 --profile stock --notes "Record actual driver, clocks, power and thermals; unknown if unavailable" --out build/rdna-stock.json
+```
+
+For Linux use the single-config binaries in build/. Select actual
+device index instead of 0 when needed. For a small sanity check append
+--quick --repeats 3 to the Python command and choose a new output path.
+
+The tuner compares baseline, tile16 (16 rows x 32 columns), and tile32
+(32x32), using equal inputs and full independent CPU reference checks
+on each dispatch. Pass baseline/tile16/tile32 instead of auto to test
+one candidate, and optionally append plain/bias/relu to test epilogues.
+Native half uses the same restricted numerical semantics as v0.6.
+No mixed-precision training claim. Candidate selection is a local
+benchmark recommendation, not a persisted training dispatch policy.
+Existing training and bridge behavior remain unchanged. The runner
+records actual binary/shader hashes, commit, raw logs, timing and
+operator-attested conditions. It does not change clocks, collect
+telemetry or report hardware counters. No measured speedup on the
+RX 5700 XT for these versions until physical testing.
