@@ -24,8 +24,8 @@ class Engine{
     VkInstance instance{};VkDevice dev{};VkQueue queue{};VkPhysicalDeviceProperties prop{};
     VkPhysicalDeviceMemoryProperties mem{};VkCommandPool pool{};VkCommandBuffer cmd{};
     VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
-    VkDescriptorPool dp{};std::array<VkPipeline,3> pipes{};std::vector<Buf> bufs;
-    U bits{};size_t stage{};VkDeviceSize allocated{};
+    VkDescriptorPool dp{};std::array<VkPipeline,4> pipes{};std::vector<Buf> bufs;
+    U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{};
 public:
     Engine()=default;Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
     ~Engine(){if(dev){vkDeviceWaitIdle(dev);
@@ -58,6 +58,14 @@ public:
         req(q<qn,"No compute queue");bits=qs[q].timestampValidBits;
         float priority=1;VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};qi.queueFamilyIndex=q;qi.queueCount=1;qi.pQueuePriorities=&priority;
         VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};di.queueCreateInfoCount=1;di.pQueueCreateInfos=&qi;
+        U ec=0;ck(vkEnumerateDeviceExtensionProperties(phys,nullptr,&ec,nullptr),"extension count");
+        std::vector<VkExtensionProperties> ex(ec);ck(vkEnumerateDeviceExtensionProperties(phys,nullptr,&ec,ex.data()),"extensions");
+        const char* halfExt=VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME;
+        bool hasHalf=std::any_of(ex.begin(),ex.end(),[&](const auto& x){return std::strcmp(x.extensionName,halfExt)==0;});
+        VkPhysicalDeviceShaderFloat16Int8Features half{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
+        if(hasHalf){VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};f.pNext=&half;vkGetPhysicalDeviceFeatures2(phys,&f);nativeHalf=half.shaderFloat16==VK_TRUE;}
+        if(nativeHalf){half.shaderInt8=VK_FALSE;di.pNext=&half;di.enabledExtensionCount=1;di.ppEnabledExtensionNames=&halfExt;}
+        std::cout<<"native_fp16_available="<<nativeHalf<<"\n";
         ck(vkCreateDevice(phys,&di,nullptr,&dev),"device");vkGetDeviceQueue(dev,q,0,&queue);
         VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};pi.queueFamilyIndex=q;pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;ck(vkCreateCommandPool(dev,&pi,nullptr,&pool),"pool");
         VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};ca.commandPool=pool;ca.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ca.commandBufferCount=1;ck(vkAllocateCommandBuffers(dev,&ca,&cmd),"command");
@@ -67,8 +75,8 @@ public:
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};dl.bindingCount=4;dl.pBindings=bs.data();ck(vkCreateDescriptorSetLayout(dev,&dl,nullptr,&dsl),"layout");
         VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,16};VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pli.setLayoutCount=1;pli.pSetLayouts=&dsl;pli.pushConstantRangeCount=1;pli.pPushConstantRanges=&range;ck(vkCreatePipelineLayout(dev,&pli,nullptr,&pl),"pipeline layout");
         VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,128};VkDescriptorPoolCreateInfo pd{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pd.maxSets=32;pd.poolSizeCount=1;pd.pPoolSizes=&ps;ck(vkCreateDescriptorPool(dev,&pd,nullptr,&dp),"descriptor pool");
-        const char* names[]={"gemm_rect.spv","pack.spv","neural.spv"};
-        for(U i=0;i<3;++i){std::ifstream f(dir/names[i],std::ios::binary|std::ios::ate);req(bool(f),"Cannot open shader");
+        const char* names[]={"gemm_rect.spv","pack.spv","neural.spv","gemm_half.spv"};
+        for(U i=0;i<(nativeHalf?4u:3u);++i){std::ifstream f(dir/names[i],std::ios::binary|std::ios::ate);req(bool(f),"Cannot open shader");
             std::streamoff len=f.tellg();req(len>0&&len%4==0&&len<=16*1024*1024,"Invalid shader length");std::vector<U> code(size_t(len)/4);f.seekg(0);req(bool(f.read(reinterpret_cast<char*>(code.data()),len)),"Shader read");req(code[0]==0x07230203u,"Shader magic");
             VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};si.codeSize=code.size()*4;si.pCode=code.data();VkShaderModule sm{};ck(vkCreateShaderModule(dev,&si,nullptr,&sm),"module");
             VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.layout=pl;ci.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=sm;ci.stage.pName="main";
@@ -117,7 +125,7 @@ public:
         barrier(VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT);submit();
         Vec out(size_t(bytes/4));std::memcpy(out.data(),bufs[stage].map,size_t(bytes));return out;}
     void dispatch(U kernel,std::array<size_t,4> ids,P p,U x,U y=1){
-        req(kernel<3&&x&&y&&x<=prop.limits.maxComputeWorkGroupCount[0]&&y<=prop.limits.maxComputeWorkGroupCount[1],"Dispatch limit");
+        req(kernel<4&&pipes[kernel]&&x&&y&&x<=prop.limits.maxComputeWorkGroupCount[0]&&y<=prop.limits.maxComputeWorkGroupCount[1],"Dispatch limit");
         req(ids[2]!=ids[0]&&ids[2]!=ids[1]&&ids[2]!=ids[3],"Output alias");
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};ai.descriptorPool=dp;ai.descriptorSetCount=1;ai.pSetLayouts=&dsl;
         VkDescriptorSet ds{};ck(vkAllocateDescriptorSets(dev,&ai,&ds),"descriptor set");
@@ -125,14 +133,16 @@ public:
         for(U i=0;i<4;++i){auto& b=bufs.at(ids[i]);infos[i]={b.b,0,b.size};writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=ds;writes[i].dstBinding=i;writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[i].pBufferInfo=&infos[i];}
         vkUpdateDescriptorSets(dev,4,writes.data(),0,nullptr);vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipes[kernel]);vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pl,0,1,&ds,0,nullptr);vkCmdPushConstants(cmd,pl,VK_SHADER_STAGE_COMPUTE_BIT,0,16,&p);vkCmdDispatch(cmd,x,y,1);
     }
-    void gemm(size_t a,size_t b,size_t c,size_t bias,U m,U n,U k,U flags){
+    void gemm(size_t a,size_t b,size_t c,size_t bias,U m,U n,U k,U flags,bool native=false){
+        req(!native||(nativeHalf&&(flags&1)),"Native FP16 unavailable");
         auto size=[&](size_t id){return bufs.at(id).size;};auto need=[&](uint64_t count){return (flags&1)?((count+1)/2)*4:count*4;};
         req(m&&n&&k&&flags<=7&&size(a)>=need(uint64_t(m)*k)&&size(b)>=need(uint64_t(k)*n)&&size(c)>=uint64_t(m)*n*4&&(!(flags&2)||size(bias)>=uint64_t(n)*4),"GEMM shape");
-        dispatch(0,{a,b,c,bias},{m,n,k,flags},(n+15)/16,(m+15)/16);}
+        dispatch(native?3:0,{a,b,c,bias},{m,n,k,flags},(n+15)/16,(m+15)/16);}
     void pack(size_t a,size_t c,U n){req(n&&bufs.at(a).size>=uint64_t(n)*4&&bufs.at(c).size>=uint64_t((n+1)/2)*4,"Pack shape");dispatch(1,{a,a,c,a},{n,0,0,0},(n+255)/256);}
     void neural(size_t a,size_t b,size_t c,U m,U n,U mode){
         auto bytes=uint64_t(m)*n*4;req(m&&n&&mode<=3&&bufs.at(a).size>=bytes&&bufs.at(c).size>=bytes&&(mode!=3||bufs.at(b).size>=bytes),"Neural shape");
         dispatch(2,{a,b,c,a},{m,n,0,mode},m);}
+    bool hasNativeHalf()const{return nativeHalf;}
     void memoryReport(){std::cout<<"allocated_bytes_including_staging="<<allocated<<" allocations="<<bufs.size()<<"\n";}
 };
 static Vec randomVec(size_t n,std::mt19937& rng){Vec x(n);std::uniform_real_distribution<float>d(-1,1);for(auto& v:x)v=d(rng);return x;}
@@ -150,12 +160,13 @@ static void compare(const Vec& got,const Vec& ref,double atol,double rtol,const 
 static U parse(const char* s,U max){size_t end=0;auto n=std::stoul(s,&end);req(end==std::strlen(s)&&n<=max,"Invalid numeric argument");return U(n);}
 static double median(std::vector<double> x){std::sort(x.begin(),x.end());return (x[(x.size()-1)/2]+x[x.size()/2])/2;}
 int main(int argc,char** argv){try{
-    req(argc==7,"Usage: biocompute_engine gemm|packed|neural|copy M N K shader_dir device_index");
-    std::string mode=argv[1];req(mode=="gemm"||mode=="packed"||mode=="neural"||mode=="copy","Unknown mode");
+    req(argc==7,"Usage: biocompute_engine gemm|packed|native|neural|copy M N K shader_dir device_index");
+    std::string mode=argv[1];req(mode=="gemm"||mode=="packed"||mode=="native"||mode=="neural"||mode=="copy","Unknown mode");
     U m=parse(argv[2],1024),n=parse(argv[3],1024),k=parse(argv[4],1024);req(m&&n&&k,"Positive dimensions required");
     U device=parse(argv[6],1024);
     size_t ac=size_t(m)*k,bc=size_t(k)*n,cc=size_t(m)*n;
     Engine e;e.init(device,argv[5],4*std::max({ac,bc,cc,size_t(n)}));
+    if(mode=="native"&&!e.hasNativeHalf()){std::cout<<"SKIP: native FP16 feature not exposed\n";return 77;}
     std::mt19937 rng(42);Vec av=randomVec(ac,rng),bv=randomVec(bc,rng),bias=randomVec(n,rng);
     if(mode=="copy"){
         auto src=e.floats(cc),dst=e.floats(cc);Vec data=randomVec(cc,rng);e.upload(src,data);
@@ -172,12 +183,12 @@ int main(int argc,char** argv){try{
     }
     auto a=e.floats(ac),b=e.floats(bc),c=e.floats(cc),d=e.floats(n);
     e.upload(a,av);e.upload(b,bv);e.upload(d,bias);
-    if(mode=="packed"){
+    if(mode=="packed"||mode=="native"){
         // FP16 storage with FP32 arithmetic. Inputs quantized to exactly representable
         // binary16 values for a strict CPU reference independent of GPU packing.
         auto pa=e.floats((ac+1)/2),pb=e.floats((bc+1)/2);
-        for(auto& v:av)v=std::round(v*1024)/1024;
-        for(auto& v:bv)v=std::round(v*1024)/1024;
+        for(auto& v:av)v=std::round(v*(mode=="native"?16:1024))/(mode=="native"?16:1024);
+        for(auto& v:bv)v=std::round(v*(mode=="native"?16:1024))/(mode=="native"?16:1024);
         e.upload(a,av);e.upload(b,bv);e.begin();e.pack(a,pa,U(ac));e.pack(b,pb,U(bc));e.barrier();e.submit();
         // Compare packed words against independent exact binary16 encoding.
         auto checkPack=[&](size_t id,const Vec& src){
@@ -196,10 +207,14 @@ int main(int argc,char** argv){try{
         checkPack(pa,av);checkPack(pb,bv);
         a=pa;b=pb;
     }
-    U flags=mode=="packed"?1:0;
+    U flags=(mode=="packed"||mode=="native")?1:0;
     auto ref=cpuGemm(av,bv,bias,m,n,k,flags);
+    // Native mode rounds each multiplication to binary16 before FP32 accumulation.
+    // For the initial correctness test use binary16 products exactly representable:
+    // regenerate inputs from multiples of 1/16, whose products are exact.
+    // (Packed mode retains finer 1/1024 input grid.)
     std::vector<double> wall,gpu;
-    for(int i=0;i<12;++i){e.begin();e.poison(c);e.barrier();e.startTime();e.gemm(a,b,c,d,m,n,k,flags);e.endTime();e.barrier();auto t=e.submit(true);auto out=e.download(c);
+    for(int i=0;i<12;++i){e.begin();e.poison(c);e.barrier();e.startTime();e.gemm(a,b,c,d,m,n,k,flags,mode=="native");e.endTime();e.barrier();auto t=e.submit(true);auto out=e.download(c);
         compare(out,ref,.002,.0002,"gemm");if(i>=2){wall.push_back(t[0]);if(t[1]>=0)gpu.push_back(t[1]);}}
     std::cout<<"M="<<m<<" N="<<n<<" K="<<k<<" mode="<<mode<<" median_submit_ms="<<median(wall)<<"\n";
     if(!gpu.empty()){double ms=median(gpu);std::cout<<"median_gpu_ms="<<ms;if(ms>0)std::cout<<" kernel_GFLOPS="<<2.*m*n*k/(ms*1e6);std::cout<<"\n";}
