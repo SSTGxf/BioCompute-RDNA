@@ -1,0 +1,22 @@
+#version 450
+layout(local_size_x=16,local_size_y=16) in;
+layout(std430,set=0,binding=0) readonly buffer ABuffer { float a[]; };
+layout(std430,set=0,binding=1) readonly buffer BBuffer { float b[]; };
+layout(std430,set=0,binding=2) writeonly buffer CBuffer { float c[]; };
+layout(push_constant) uniform Shape { uint n; } shape;
+shared float ta[16][16];
+shared float tb[16][16];
+void main() {
+    uint x=gl_GlobalInvocationID.x, y=gl_GlobalInvocationID.y;
+    uint lx=gl_LocalInvocationID.x, ly=gl_LocalInvocationID.y;
+    uint n=shape.n;
+    float sum=0.0;
+    for(uint k=0;k<n;k+=16) {
+        ta[ly][lx]=(y<n && k+lx<n) ? a[y*n+k+lx] : 0.0;
+        tb[ly][lx]=(x<n && k+ly<n) ? b[(k+ly)*n+x] : 0.0;
+        barrier();
+        for(uint t=0;t<16;t++) sum+=ta[ly][t]*tb[t][lx];
+        barrier();
+    }
+    if(x<n && y<n) c[y*n+x]=sum;
+}
