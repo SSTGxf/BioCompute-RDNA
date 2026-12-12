@@ -1,0 +1,72 @@
+#version 450
+#ifndef TILE_M
+#define TILE_M 32
+#endif
+#ifndef NATIVE_HALF
+#define NATIVE_HALF 0
+#endif
+#if NATIVE_HALF
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#endif
+// 64 invocations, 2x4 or 4x4 outputs per invocation.
+// Independent variant; never assumes subgroup lockstep. All lanes hit barriers.
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,set=0,binding=0) readonly buffer A { uint a[]; };
+layout(std430,set=0,binding=1) readonly buffer B { uint b[]; };
+layout(std430,set=0,binding=2) writeonly buffer C { float c[]; };
+layout(std430,set=0,binding=3) readonly buffer Bias { float bias[]; };
+layout(push_constant) uniform Params { uint m,n,k,flags; } p;
+#define ROWS (TILE_M/8)
+shared float sa[TILE_M][17];
+shared float sb[16][33];
+float readA(uint i) {
+    if((p.flags&1u)==0u) return uintBitsToFloat(a[i]);
+    return unpackHalf2x16(a[i>>1])[i&1u];
+}
+float readB(uint i) {
+    if((p.flags&1u)==0u) return uintBitsToFloat(b[i]);
+    return unpackHalf2x16(b[i>>1])[i&1u];
+}
+void main() {
+    uint lx=gl_LocalInvocationID.x,ly=gl_LocalInvocationID.y;
+    uint lane=ly*8u+lx;
+    uint baseR=gl_WorkGroupID.y*uint(TILE_M),baseC=gl_WorkGroupID.x*32u;
+    // Interleaved columns: each wave reads adjacent LDS locations.
+    uint col=baseC+lx;
+    vec4 acc[ROWS];
+    for(uint i=0u;i<uint(ROWS);++i) acc[i]=vec4(0.0);
+    for(uint t=0u;t<p.k;t+=16u){
+        for(uint i=lane;i<uint(TILE_M)*16u;i+=64u){
+            uint r=i/16u,q=i%16u,ar=baseR+r;
+            sa[r][q]=(ar<p.m && t+q<p.k)?readA(ar*p.k+t+q):0.0;
+        }
+        for(uint i=lane;i<512u;i+=64u){
+            uint r=i/32u,q=i%32u,bc=baseC+q;
+            sb[r][q]=(t+r<p.k && bc<p.n)?readB((t+r)*p.n+bc):0.0;
+        }
+        barrier();
+        for(uint j=0u;j<16u;++j){
+            vec4 bv=vec4(sb[j][lx],sb[j][lx+8u],sb[j][lx+16u],sb[j][lx+24u]);
+            for(uint i=0u;i<uint(ROWS);++i){
+                float av=sa[ly+i*8u][j];
+#if NATIVE_HALF
+                // Retain v0.6 semantics: half-rounded product, FP32 sum.
+                f16vec4 product=f16vec4(av)*f16vec4(bv);
+                acc[i]+=vec4(product);
+#else
+                acc[i]=fma(vec4(av),bv,acc[i]);
+#endif
+            }
+        }
+        barrier();
+    }
+    for(uint i=0u;i<uint(ROWS);++i) for(uint j=0u;j<4u;++j){
+        uint row=baseR+ly+i*8u,cc=col+j*8u;
+        if(row<p.m && cc<p.n){
+            float v=acc[i][j];
+            if((p.flags&2u)!=0u) v+=bias[cc];
+            if((p.flags&4u)!=0u) v=max(v,0.0);
+            c[row*p.n+cc]=v;
+        }
+    }
+}
