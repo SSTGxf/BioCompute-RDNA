@@ -21,3 +21,12 @@ jobs:
           export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
           test -n "$VK_DRIVER_FILES"
           ctest --test-dir build --output-on-failure
+
+      - name: Install CPU PyTorch for bridge parity
+        run: |
+          python -m venv .bridge-venv
+          .bridge-venv/bin/python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+      - name: PyTorch tied-weight forward/backward/AdamW parity
+        run: |
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          .bridge-venv/bin/python tests/test_torch_bridge.py build/libbiocompute_linear.so build
