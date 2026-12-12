@@ -60,11 +60,22 @@ class Backend:
     def _ptr(t):
         return None if t is None else C.cast(t.data_ptr(),P)
 
+    @staticmethod
+    def _check(*tensors):
+        import torch
+        for t in tensors:
+            if t is not None and (not isinstance(t,torch.Tensor) or t.device.type!="cpu" or
+                                  t.dtype!=torch.float32 or not t.is_contiguous()):
+                raise ValueError("Expected contiguous CPU FP32 tensor")
+
     def forward(self, x, w, bias):
         import torch
+        self._check(x,w,bias)
+        if x.ndim!=2 or w.ndim!=2 or x.shape[1]!=w.shape[1] or (bias is not None and bias.shape!=(w.shape[0],)):
+            raise ValueError("Invalid linear shape")
         m,k = x.shape
         n = w.shape[0]
-        out = torch.empty((m,n),dtype=torch.float32)
+        out = torch.empty((m,n),dtype=torch.float32,device="cpu")
         with self.lock:
             ctx = self._session(m,n,k)
             if self.lib.bc_forward(ctx,self._ptr(x),self._ptr(w),self._ptr(bias),self._ptr(out)):
@@ -73,10 +84,13 @@ class Backend:
 
     def backward(self, x, w, grad, has_bias):
         import torch
+        self._check(x,w,grad)
+        if x.ndim!=2 or w.ndim!=2 or x.shape[1]!=w.shape[1] or grad.shape!=(x.shape[0],w.shape[0]):
+            raise ValueError("Invalid gradient shape")
         m,k=x.shape
         n=w.shape[0]
         dx,dw=torch.empty_like(x),torch.empty_like(w)
-        db=torch.empty(n,dtype=torch.float32) if has_bias else None
+        db=torch.empty(n,dtype=torch.float32,device="cpu") if has_bias else None
         with self.lock:
             ctx=self._session(m,n,k)
             if self.lib.bc_backward(ctx,self._ptr(x),self._ptr(w),self._ptr(grad),
@@ -115,6 +129,8 @@ def install_linear(model, backend, max_weight_elements=2**20):
                    (x,weight,bias) if t is not None):
                 raise ValueError("Experimental bridge accepts CPU FP32 tensors only")
             shape=x.shape
+            if not shape or shape[-1]!=weight.shape[1]:
+                raise ValueError("Invalid input feature dimension")
             flat=x.reshape(-1,weight.shape[1]).contiguous()
             w=weight.contiguous()
             b=None if bias is None else bias.contiguous()
