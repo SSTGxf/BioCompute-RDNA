@@ -1,0 +1,50 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+// 8x8 workgroup, four outputs per lane, 16x16 tile.
+// Inputs are either FP32 bit patterns or packed pairs of binary16 values.
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,set=0,binding=0) readonly buffer A { uint a[]; };
+layout(std430,set=0,binding=1) readonly buffer B { uint b[]; };
+layout(std430,set=0,binding=2) writeonly buffer C { float c[]; };
+layout(std430,set=0,binding=3) readonly buffer Bias { float bias[]; };
+layout(push_constant) uniform Params { uint m,n,k,flags; } p;
+shared float sa[16][17];
+shared float sb[16][17];
+float readA(uint i) {
+    if((p.flags&1u)==0u) return uintBitsToFloat(a[i]);
+    vec2 v=unpackHalf2x16(a[i>>1]); return v[i&1u];
+}
+float readB(uint i) {
+    if((p.flags&1u)==0u) return uintBitsToFloat(b[i]);
+    vec2 v=unpackHalf2x16(b[i>>1]); return v[i&1u];
+}
+void main(){
+    uint lx=gl_LocalInvocationID.x, ly=gl_LocalInvocationID.y;
+    uint lane=ly*8u+lx;
+    uint row=gl_WorkGroupID.y*16u+ly*2u, col=gl_WorkGroupID.x*16u+lx*2u;
+    vec4 acc=vec4(0.0);
+    for(uint t=0u;t<p.k;t+=16u){
+        for(uint i=lane;i<256u;i+=64u){
+            uint r=i/16u, q=i%16u;
+            uint ar=gl_WorkGroupID.y*16u+r, bc=gl_WorkGroupID.x*16u+q;
+            sa[r][q]=(ar<p.m && t+q<p.k)?readA(ar*p.k+t+q):0.0;
+            sb[r][q]=(t+r<p.k && bc<p.n)?readB((t+r)*p.n+bc):0.0;
+        }
+        barrier();
+        for(uint j=0u;j<16u;++j){
+            vec2 av=vec2(sa[ly*2u][j],sa[ly*2u+1u][j]);
+            vec2 bv=vec2(sb[j][lx*2u],sb[j][lx*2u+1u]);
+            f16vec4 product=f16vec4(av.xxyy)*f16vec4(bv.xyxy);
+            acc+=vec4(product);
+        }
+        barrier();
+    }
+    for(uint i=0u;i<2u;++i) for(uint j=0u;j<2u;++j){
+        if(row+i<p.m && col+j<p.n){
+            float v=acc[i*2u+j];
+            if((p.flags&2u)!=0u) v+=bias[col+j];
+            if((p.flags&4u)!=0u) v=max(v,0.0);
+            c[(row+i)*p.n+col+j]=v;
+        }
+    }
+}
