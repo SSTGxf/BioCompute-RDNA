@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(BioComputeRDNA VERSION 0.4.0 LANGUAGES CXX)
+project(BioComputeRDNA VERSION 0.6.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Vulkan REQUIRED COMPONENTS glslc)
@@ -16,7 +16,7 @@ foreach(N 1 15 16 17 256 257)
 endforeach()
 
 # New device-local runtime; retain original executable as the v0.1 baseline.
-foreach(SHADER gemm_rect pack neural gemm_half)
+foreach(SHADER gemm_rect pack neural gemm_half train)
   add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv"
     COMMAND Vulkan::glslc --target-env=vulkan1.1 -O "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}.comp" VERBATIM)
@@ -42,3 +42,15 @@ foreach(SHAPE "15,17,19" "33,65,31")
   add_test(NAME native_${LABEL} COMMAND biocompute_engine native ${DIMS} "${CMAKE_CURRENT_BINARY_DIR}" 0)
   set_tests_properties(native_${LABEL} PROPERTIES SKIP_RETURN_CODE 77)
 endforeach()
+
+add_executable(biocompute_train src/train.cpp)
+target_link_libraries(biocompute_train PRIVATE Vulkan::Vulkan)
+add_dependencies(biocompute_train engine_shaders)
+add_library(biocompute_linear SHARED src/linear_api.cpp)
+target_link_libraries(biocompute_linear PRIVATE Vulkan::Vulkan)
+add_dependencies(biocompute_linear engine_shaders)
+add_test(NAME training_adamw COMMAND biocompute_train "${CMAKE_CURRENT_BINARY_DIR}" 0 40)
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME linear_abi COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_linear_abi.py" "$<TARGET_FILE:biocompute_linear>" "${CMAKE_CURRENT_BINARY_DIR}")
+endif()
