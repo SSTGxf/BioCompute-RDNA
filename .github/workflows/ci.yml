@@ -22,6 +22,10 @@ jobs:
           test -n "$VK_DRIVER_FILES"
           ctest --test-dir build --output-on-failure
 
+      - name: Benchmark evidence smoke (software Vulkan only)
+        run: |
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          python3 tools/benchmark_rdna.py --build build --device 0 --profile other --notes "Lavapipe CI, no physical GPU" --quick --repeats 3 --out build/benchmark-ci.json
       - name: Install CPU PyTorch for bridge parity
         run: |
           python -m venv .bridge-venv
