@@ -150,23 +150,50 @@ static void compare(const Vec& got,const Vec& ref,double atol,double rtol,const 
 static U parse(const char* s,U max){size_t end=0;auto n=std::stoul(s,&end);req(end==std::strlen(s)&&n<=max,"Invalid numeric argument");return U(n);}
 static double median(std::vector<double> x){std::sort(x.begin(),x.end());return (x[(x.size()-1)/2]+x[x.size()/2])/2;}
 int main(int argc,char** argv){try{
-    req(argc==7||argc==8,"Usage: biocompute_engine gemm|packed|neural M N K shader_dir [device_index]");
-    std::string mode=argv[1];req(mode=="gemm"||mode=="packed"||mode=="neural","Unknown mode");
+    req(argc==7,"Usage: biocompute_engine gemm|packed|neural|copy M N K shader_dir device_index");
+    std::string mode=argv[1];req(mode=="gemm"||mode=="packed"||mode=="neural"||mode=="copy","Unknown mode");
     U m=parse(argv[2],1024),n=parse(argv[3],1024),k=parse(argv[4],1024);req(m&&n&&k,"Positive dimensions required");
-    // argc includes executable: six required arguments after it? shader dir at 5, device at 6.
-    req(argc==7,"Unexpected argument");U device=parse(argv[6],1024);
+    U device=parse(argv[6],1024);
     size_t ac=size_t(m)*k,bc=size_t(k)*n,cc=size_t(m)*n;
     Engine e;e.init(device,argv[5],4*std::max({ac,bc,cc,size_t(n)}));
     std::mt19937 rng(42);Vec av=randomVec(ac,rng),bv=randomVec(bc,rng),bias=randomVec(n,rng);
+    if(mode=="copy"){
+        auto src=e.floats(cc),dst=e.floats(cc);Vec data=randomVec(cc,rng);e.upload(src,data);
+        std::vector<double> times,host;
+        for(int rep=0;rep<12;++rep){
+            e.begin();e.poison(dst);e.barrier();e.startTime();
+            e.copy(src,dst,cc*4);e.endTime();e.barrier();auto t=e.submit(true);
+            compare(e.download(dst),data,0,0,"device copy");
+            if(rep>=2){host.push_back(t[0]);if(t[1]>=0)times.push_back(t[1]);}
+        }
+        std::cout<<"copy_bytes="<<cc*4<<" median_submit_ms="<<median(host)<<"\n";
+        if(!times.empty()&&median(times)>0)std::cout<<"median_gpu_ms="<<median(times)<<" effective_read_write_GBps="<<2.*cc*4/(median(times)*1e6)<<"\n";
+        e.memoryReport();std::cout<<"PASS\n";return 0;
+    }
     auto a=e.floats(ac),b=e.floats(bc),c=e.floats(cc),d=e.floats(n);
     e.upload(a,av);e.upload(b,bv);e.upload(d,bias);
     if(mode=="packed"){
         // FP16 storage with FP32 arithmetic. Inputs quantized to exactly representable
-        // binary16 values for strict CPU reference, plus a second general-input test.
+        // binary16 values for a strict CPU reference independent of GPU packing.
         auto pa=e.floats((ac+1)/2),pb=e.floats((bc+1)/2);
         for(auto& v:av)v=std::round(v*1024)/1024;
         for(auto& v:bv)v=std::round(v*1024)/1024;
         e.upload(a,av);e.upload(b,bv);e.begin();e.pack(a,pa,U(ac));e.pack(b,pb,U(bc));e.barrier();e.submit();
+        // Compare packed words against independent exact binary16 encoding.
+        auto checkPack=[&](size_t id,const Vec& src){
+            Vec raw=e.download(id);
+            auto half=[](float x)->U{
+                if(x==0)return std::signbit(x)?0x8000u:0u;
+                int exponent=0;float frac=std::frexp(std::abs(x),&exponent);
+                return (std::signbit(x)?0x8000u:0u)|U((exponent+14)<<10)|U((frac*2-1)*1024);
+            };
+            for(size_t i=0;i<raw.size();++i){
+                U word=0;std::memcpy(&word,&raw[i],4);
+                U expected=half(src[i*2])|(i*2+1<src.size()?half(src[i*2+1])<<16:0u);
+                req(word==expected,"Packed binary16 mismatch");
+            }
+        };
+        checkPack(pa,av);checkPack(pb,bv);
         a=pa;b=pb;
     }
     U flags=mode=="packed"?1:0;
