@@ -17,14 +17,14 @@ using U=uint32_t;
 using Vec=std::vector<float>;
 static void ck(VkResult r,const char* s){if(r!=VK_SUCCESS)throw std::runtime_error(std::string(s)+": "+std::to_string(r));}
 static void req(bool b,const char* s){if(!b)throw std::runtime_error(s);}
-struct Buf{VkBuffer b{};VkDeviceMemory m{};VkDeviceSize size{};void* map{};};
+struct Buf{VkBuffer b{};VkDeviceMemory m{};VkDeviceSize size{};void* map{};U memoryType{};};
 struct P{U m,n,k,flags;};
 static_assert(sizeof(P)==16);
 class Engine{
     VkInstance instance{};VkDevice dev{};VkQueue queue{};VkPhysicalDeviceProperties prop{};
     VkPhysicalDeviceMemoryProperties mem{};VkCommandPool pool{};VkCommandBuffer cmd{};
     VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
-    VkDescriptorPool dp{};std::array<VkPipeline,9> pipes{};std::vector<Buf> bufs;
+    VkDescriptorPool dp{};std::array<VkPipeline,13> pipes{};std::vector<Buf> bufs;
     U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{};
 public:
     Engine()=default;Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
@@ -38,8 +38,8 @@ public:
         if(fence)vkDestroyFence(dev,fence,nullptr);
         for(auto& t:bufs){if(t.map)vkUnmapMemory(dev,t.m);if(t.b)vkDestroyBuffer(dev,t.b,nullptr);if(t.m)vkFreeMemory(dev,t.m,nullptr);}
         vkDestroyDevice(dev,nullptr);}if(instance)vkDestroyInstance(instance,nullptr);}
-    void init(U idx,const std::filesystem::path& dir,VkDeviceSize staging,bool tuned=false){
-        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.6";ai.apiVersion=VK_API_VERSION_1_1;
+    void init(U idx,const std::filesystem::path& dir,VkDeviceSize staging,bool tuned=false,U requestedSubgroup=0){
+        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9";ai.apiVersion=VK_API_VERSION_1_1;
         VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};ic.pApplicationInfo=&ai;
         ck(vkCreateInstance(&ic,nullptr,&instance),"instance");
         U n=0;ck(vkEnumeratePhysicalDevices(instance,&n,nullptr),"device count");req(n>0,"No device");
@@ -64,7 +64,26 @@ public:
         bool hasHalf=std::any_of(ex.begin(),ex.end(),[&](const auto& x){return std::strcmp(x.extensionName,halfExt)==0;});
         VkPhysicalDeviceShaderFloat16Int8Features half{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
         if(hasHalf){VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};f.pNext=&half;vkGetPhysicalDeviceFeatures2(phys,&f);nativeHalf=half.shaderFloat16==VK_TRUE;}
-        if(nativeHalf){half.shaderInt8=VK_FALSE;di.pNext=&half;di.enabledExtensionCount=1;di.ppEnabledExtensionNames=&halfExt;}
+        std::vector<const char*> enabled;
+        if(nativeHalf){half.shaderInt8=VK_FALSE;di.pNext=&half;enabled.push_back(halfExt);}
+        const char* subgroupExt=VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME;
+        VkPhysicalDeviceSubgroupSizeControlFeaturesEXT sgFeat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT};
+        VkPhysicalDeviceSubgroupSizeControlPropertiesEXT sgProp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES_EXT};
+        bool hasSG=std::any_of(ex.begin(),ex.end(),[&](const auto& x){return std::strcmp(x.extensionName,subgroupExt)==0;});
+        if(hasSG){
+            VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};f.pNext=&sgFeat;vkGetPhysicalDeviceFeatures2(phys,&f);
+            VkPhysicalDeviceProperties2 p{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};p.pNext=&sgProp;vkGetPhysicalDeviceProperties2(phys,&p);
+        }
+        if(requestedSubgroup){
+            req(hasSG&&sgFeat.subgroupSizeControl&&(sgProp.requiredSubgroupSizeStages&VK_SHADER_STAGE_COMPUTE_BIT)
+                &&requestedSubgroup>=sgProp.minSubgroupSize&&requestedSubgroup<=sgProp.maxSubgroupSize
+                &&64/requestedSubgroup<=sgProp.maxComputeWorkgroupSubgroups,"Requested subgroup unsupported");
+            sgFeat.computeFullSubgroups=VK_FALSE;sgFeat.pNext=const_cast<void*>(di.pNext);di.pNext=&sgFeat;enabled.push_back(subgroupExt);
+        }
+        di.enabledExtensionCount=U(enabled.size());di.ppEnabledExtensionNames=enabled.data();
+        std::cout<<"subgroup_size_control="<<(hasSG&&sgFeat.subgroupSizeControl)
+                 <<" subgroup_min="<<sgProp.minSubgroupSize<<" subgroup_max="<<sgProp.maxSubgroupSize
+                 <<" requested_gemm_subgroup="<<requestedSubgroup<<"\n";
         VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
         VkPhysicalDeviceProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};props2.pNext=&subgroup;vkGetPhysicalDeviceProperties2(phys,&props2);
         std::cout<<"native_fp16_available="<<nativeHalf<<" device_id="<<prop.deviceID<<" api_version="<<prop.apiVersion<<" subgroup_size="<<subgroup.subgroupSize<<" max_shared_bytes="<<l.maxComputeSharedMemorySize<<" timestamp_bits="<<bits<<"\n";
@@ -77,11 +96,16 @@ public:
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};dl.bindingCount=4;dl.pBindings=bs.data();ck(vkCreateDescriptorSetLayout(dev,&dl,nullptr,&dsl),"layout");
         VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,16};VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pli.setLayoutCount=1;pli.pSetLayouts=&dsl;pli.pushConstantRangeCount=1;pli.pPushConstantRanges=&range;ck(vkCreatePipelineLayout(dev,&pli,nullptr,&pl),"pipeline layout");
         VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,128};VkDescriptorPoolCreateInfo pd{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pd.maxSets=32;pd.poolSizeCount=1;pd.pPoolSizes=&ps;ck(vkCreateDescriptorPool(dev,&pd,nullptr,&dp),"descriptor pool");
-        const char* names[]={"gemm_rect.spv","pack.spv","neural.spv","gemm_half.spv","train.spv","gemm_tuned16.spv","gemm_tuned32.spv","gemm_tuned16_half.spv","gemm_tuned32_half.spv"};
-        for(U i=0;i<(tuned?9u:5u);++i){if((i==3||i>=7)&&!nativeHalf)continue;if(i>=5 && l.maxComputeSharedMemorySize<4288)continue;std::ifstream f(dir/names[i],std::ios::binary|std::ios::ate);req(bool(f),"Cannot open shader");
+        const char* names[]={"gemm_rect.spv","pack.spv","neural.spv","gemm_half.spv","train.spv","gemm_tuned16.spv","gemm_tuned32.spv","gemm_tuned16_half.spv","gemm_tuned32_half.spv","gemm_tuned64.spv","gemm_tuned64_half.spv","stream_scalar.spv","stream_vector.spv"};
+        for(U i=0;i<(tuned?13u:5u);++i){
+            if((i==3||i==7||i==8||i==10)&&!nativeHalf)continue;
+            if(i>=5&&i<=8&&l.maxComputeSharedMemorySize<4288)continue;
+            if((i==9||i==10)&&l.maxComputeSharedMemorySize<6464)continue;std::ifstream f(dir/names[i],std::ios::binary|std::ios::ate);req(bool(f),"Cannot open shader");
             std::streamoff len=f.tellg();req(len>0&&len%4==0&&len<=16*1024*1024,"Invalid shader length");std::vector<U> code(size_t(len)/4);f.seekg(0);req(bool(f.read(reinterpret_cast<char*>(code.data()),len)),"Shader read");req(code[0]==0x07230203u,"Shader magic");
             VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};si.codeSize=code.size()*4;si.pCode=code.data();VkShaderModule sm{};ck(vkCreateShaderModule(dev,&si,nullptr,&sm),"module");
             VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.layout=pl;ci.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=sm;ci.stage.pName="main";
+            VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT required{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT};required.requiredSubgroupSize=requestedSubgroup;
+            if(requestedSubgroup&&(i==0||i==3||(i>=5&&i<=10)))ci.stage.pNext=&required;
             auto r=vkCreateComputePipelines(dev,VK_NULL_HANDLE,1,&ci,nullptr,&pipes[i]);vkDestroyShaderModule(dev,sm,nullptr);ck(r,"pipeline");}
         stage=alloc(staging,true);
     }
@@ -96,7 +120,7 @@ public:
         for(U i=0;i<mem.memoryTypeCount;++i)if((mr.memoryTypeBits&(1u<<i))&&(mem.memoryTypes[i].propertyFlags&flags)==flags){
             if(type==mem.memoryTypeCount||(!host&&(mem.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)&&!(mem.memoryTypes[i].propertyFlags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)))type=i;}
         req(type<mem.memoryTypeCount,"Required memory type unavailable");
-        VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ma.allocationSize=mr.size;ma.memoryTypeIndex=type;ck(vkAllocateMemory(dev,&ma,nullptr,&b.m),"memory");allocated+=mr.size;ck(vkBindBufferMemory(dev,b.b,b.m,0),"bind");
+        VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ma.allocationSize=mr.size;ma.memoryTypeIndex=type;b.memoryType=type;ck(vkAllocateMemory(dev,&ma,nullptr,&b.m),"memory");allocated+=mr.size;ck(vkBindBufferMemory(dev,b.b,b.m,0),"bind");
         if(host)ck(vkMapMemory(dev,b.m,0,size,0,&b.map),"map staging");
         return bufs.size()-1;
     }
@@ -139,11 +163,26 @@ public:
         req(!native||(nativeHalf&&(flags&1)),"Native FP16 unavailable");
         auto size=[&](size_t id){return bufs.at(id).size;};auto need=[&](uint64_t count){return (flags&1)?((count+1)/2)*4:count*4;};
         req(m&&n&&k&&flags<=7&&size(a)>=need(uint64_t(m)*k)&&size(b)>=need(uint64_t(k)*n)&&size(c)>=uint64_t(m)*n*4&&(!(flags&2)||size(bias)>=uint64_t(n)*4),"GEMM shape");
-        req(variant<=2,"Invalid GEMM variant");
-        U tileM=variant==2?32u:16u,tileN=variant?32u:16u;
-        U kernel=variant?(native?6u+variant:4u+variant):(native?3u:0u);
+        req(variant<=3,"Invalid GEMM variant");
+        U tileM=variant==3?64u:variant==2?32u:16u,tileN=variant?32u:16u;
+        U kernel=variant==3?(native?10u:9u):variant?(native?6u+variant:4u+variant):(native?3u:0u);
         dispatch(kernel,{a,b,c,bias},{m,n,k,flags},(n+tileN-1)/tileN,(m+tileM-1)/tileM);}
-    bool hasVariant(U variant,bool native=false) const {return variant<=2 && pipes[variant?(native?6u+variant:4u+variant):(native?3u:0u)]!=VK_NULL_HANDLE;}
+    bool hasVariant(U variant,bool native=false) const {return variant<=3 && pipes[variant==3?(native?10u:9u):variant?(native?6u+variant:4u+variant):(native?3u:0u)]!=VK_NULL_HANDLE;}
+    void streamCopy(size_t a,size_t c,bool vectorized,U groups){
+        auto bytes=bufs.at(a).size;U width=vectorized?16u:4u;
+        req(bytes==bufs.at(c).size&&bytes%width==0&&bytes/width<=UINT32_MAX,"Invalid stream buffer size");
+        dispatch(vectorized?12u:11u,{a,a,c,a},{U(bytes/width),0,0,0},groups);
+    }
+    U streamGroups(VkDeviceSize bytes,bool vectorized,U requested) const {
+        uint64_t items=bytes/(vectorized?16u:4u);
+        return U(std::min<uint64_t>({(items+127)/128,requested,prop.limits.maxComputeWorkGroupCount[0]}));
+    }
+    void bufferReport(size_t id,const char* name) const {
+        auto& b=bufs.at(id);auto& t=mem.memoryTypes[b.memoryType];
+        std::cout<<"buffer="<<name<<" bytes="<<b.size<<" memory_type="<<b.memoryType<<" heap="<<t.heapIndex
+                 <<" flags="<<t.propertyFlags<<" device_local="<<bool(t.propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+                 <<" host_visible="<<bool(t.propertyFlags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)<<"\n";
+    }
     void pack(size_t a,size_t c,U n){req(n&&bufs.at(a).size>=uint64_t(n)*4&&bufs.at(c).size>=uint64_t((n+1)/2)*4,"Pack shape");dispatch(1,{a,a,c,a},{n,0,0,0},(n+255)/256);}
     void neural(size_t a,size_t b,size_t c,U m,U n,U mode){
         auto bytes=uint64_t(m)*n*4;req(m&&n&&mode<=3&&bufs.at(a).size>=bytes&&bufs.at(c).size>=bytes&&(mode!=3||bufs.at(b).size>=bytes),"Neural shape");
