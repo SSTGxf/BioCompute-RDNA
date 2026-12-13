@@ -4,7 +4,7 @@
 
 Independent Vulkan compute and language-model training research, focused on the AMD Radeon RX 5700 XT (Navi 10 / RDNA 1). BioCompute combines a native transformer training runtime, a Windows desktop control center and reproducible GPU compute benchmarks. Its first model target is Sinclair from BioLLM.
 
-**Branch status: v0.9.5.1 RX 9070 XT candidate, not released.** See [RDNA4 support](docs/BIOCOMPUTE-V0951-RDNA4.md). The optimized path is opt-in (`fast_path=1`); see [v0.9.5 engineering notes](docs/BIOCOMPUTE-V095-DEV.md) for current implementation and remaining gates. The historical v0.9.4.1 baseline is retained below. **Baseline release status: developer preview.** Small-model numerical validation and integration tests have passed on software Vulkan; v0.9.4 also has collaborator-reported physical RX 5700 XT regression and GEMM results. Full Sinclair training and v0.9.4.1 physical validation remain outstanding. RX 9070 XT development has resumed on this candidate; physical validation is pending.
+**Branch status: v0.9.5.1 RX 9070 XT candidate, not released.** See [RDNA4 support](docs/BIOCOMPUTE-V0951-RDNA4.md). The optimized path is opt-in (`fast_path=1`); see [v0.9.5 engineering notes](docs/BIOCOMPUTE-V095-DEV.md) for current implementation and remaining gates. The historical v0.9.4.1 baseline is retained below. **Baseline release status: developer preview.** Small-model numerical validation and integration tests have passed on software Vulkan; v0.9.4 also has collaborator-reported physical RX 5700 XT regression and GEMM results. The operator-reported v0.9.4.1 full Sinclair 1,000-step RX 5700 XT run passed at about 977 tokens/s; matched v0.9.5 and v0.9.5.1 hardware testing remains outstanding. RX 9070 XT development has resumed on this candidate; physical validation is pending.
 
 [Download Windows Control Center](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715169/artifacts/16670969199) · [Installation guide](docs/BIOCOMPUTE-V0941.md) · [Apex Tech V2](docs/APEX-TECH-V2.md) · [Validated CI run](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715147)
 
@@ -47,7 +47,7 @@ For single-configuration Linux builds use the executables directly under `build/
 
 | Component | Version / status |
 |---|---|
-| BioCompute | **v0.9.4.1** — developer preview |
+| BioCompute | **v0.9.5.1** — development candidate |
 | Apex Tech | **V2** — experimental native compute technology |
 | Control Center | **V1** — Windows UI packaged in CI |
 | Native Runtime API | **V1** — Python process/CLI interface |
@@ -75,6 +75,8 @@ These are documented development milestones, not a claim that each version has a
 
 | BioCompute version | Major changes |
 |---|---|
+| **v0.9.5.1 candidate** | RX 9070 XT profile, expanded tuning, opt-in cooperative matrix training and capability diagnostics. [Notes](docs/BIOCOMPUTE-V0951-RDNA4.md) |
+| **v0.9.5 candidate** | Apex Tech V2.1 execution, tiled attention, fused optimizer, transfer and descriptor improvements. [Notes](docs/BIOCOMPUTE-V095-DEV.md) |
 | **v0.9.4.1** | Native integration, Control Center V1, Runtime API V1, scheduling, gradient accumulation, activation recomputation, checkpoint migration, greedy generation, runtime tuning and experimental mixed precision. [Notes](docs/BIOCOMPUTE-V0941.md) |
 | **v0.9.4** | **Apex Tech V2**: configurable multilayer/multihead training, affine normalization, tied embeddings, dropout, direct-transpose vector GEMM, native corpus training and resume. [Notes](docs/APEX-TECH-V2.md) |
 | **v0.9.3.1** | 108 precision-specific Apex GEMM shader configurations, including 54 ping-pong additions; split-K, portable BF16/FP8 storage, optional matrix experiments, asynchronous host uploads and tiny resident training prototypes. [Notes](docs/APEX-COMPLETION.md) |
@@ -113,7 +115,7 @@ The collaborator's physical-card evidence is tracked separately from software Vu
 | v0.9.3 | 75/75 | 21.64 s |
 | v0.9.3.1 | 84/84 | 22.65 s |
 | v0.9.4 / Apex Tech V2 | 88/88 | 24.64 s |
-| v0.9.4.1 | Pending physical validation | — |
+| v0.9.4.1 | Operator-reported 1,000-step Sinclair training PASS; not a full regression-suite count | 1,047.83 s reported |
 
 **Apex batched GEMM — 1024 cube, batch 16**
 
@@ -142,7 +144,7 @@ Collaborator-reported historical GEMM measurements recorded in the engineering n
 
 The v0.9 16-pass transfer test reported **145.134 GB/s effective read+write**. This is not a direct measurement of external VRAM bus bandwidth. Later batched dispatch measurements use a different timing scope and cannot be treated as isolated kernel speedups.
 
-Sources: [Navi 10 research](docs/RDNA1-5700XT-RESEARCH.md), [Endurance notes](docs/ENDURANCE-V091.md), [Apex baseline](docs/APEX-V093.md). No new v0.9.4.1 physical throughput or superiority over Tesla T4 is claimed.
+Sources: [Navi 10 research](docs/RDNA1-5700XT-RESEARCH.md), [Endurance notes](docs/ENDURANCE-V091.md), [Apex baseline](docs/APEX-V093.md). The separately reported full Sinclair training baseline is documented in the v0.9.5 engineering notes; no superiority over Tesla T4 is established.
 
 Native FP16 benchmark multiplication rounds the product to binary16 before FP32 accumulation. The experimental mixed training path instead unpacks binary16 operands and uses FP32 FMA. Unsupported native FP16 benchmark modes explicitly skip. Neither mode implies tensor-core acceleration.
 
@@ -187,7 +189,7 @@ Use the linked version-specific notes for exact arguments. No tool automatically
 - Complete general reusable allocation, dynamic memory-budget management, persistent tuning-winner validation, native FP16 training arithmetic and dynamic loss scaling as appropriate.
 - Integrate the validated backend into BioLLM's own UI/training workflow. Split-K and wavefront overrides are not currently native training controls.
 
-**BioCompute v0.9.4.1 is a developer preview, not v1.0.** Existing benchmark and bridge paths are retained. RX 9070 XT development remains frozen.
+**BioCompute v0.9.4.1 is a developer preview, not v1.0.** Existing benchmark and bridge paths are retained. RX 9070 XT development has resumed with an opt-in profile and experimental matrix training; physical verification remains pending.
 
 ## Engineering documentation
 
