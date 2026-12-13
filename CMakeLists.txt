@@ -202,3 +202,34 @@ endforeach()
 add_test(NAME apex_odd_fallback COMMAND biocompute_apex packed 15 19 17 "${CMAKE_CURRENT_BINARY_DIR}" 0 auto 3 2 bias)
 add_test(NAME apex_unaligned_reject COMMAND biocompute_apex packed 15 19 17 "${CMAKE_CURRENT_BINARY_DIR}" 0 0 3 1 plain)
 set_tests_properties(apex_unaligned_reject PROPERTIES WILL_FAIL TRUE)
+
+add_executable(biocompute_apex_graph src/apex_graph.cpp)
+target_link_libraries(biocompute_apex_graph PRIVATE Vulkan::Vulkan)
+add_dependencies(biocompute_apex_graph engine_shaders tuned_shaders stream_shaders arch_shaders apex_shaders)
+add_test(NAME apex_graph_aligned COMMAND biocompute_apex_graph 5 16 "${CMAKE_CURRENT_BINARY_DIR}" 0 3)
+add_test(NAME apex_graph_odd COMMAND biocompute_apex_graph 5 15 "${CMAKE_CURRENT_BINARY_DIR}" 0 3)
+# Compiler gate: older SDKs may not implement GL_KHR_cooperative_matrix.
+# No matrix shader is installed if the probe fails. Other shaders remain mandatory.
+add_executable(biocompute_apex_matrix src/apex_matrix.cpp)
+target_link_libraries(biocompute_apex_matrix PRIVATE Vulkan::Vulkan)
+add_dependencies(biocompute_apex_matrix engine_shaders)
+foreach(WAVE 32 64)
+  execute_process(COMMAND "${Vulkan_GLSLC_EXECUTABLE}" --target-env=vulkan1.2 -DWAVE=${WAVE}
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_matrix.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/matrix_probe.spv"
+    RESULT_VARIABLE MATRIX_PROBE OUTPUT_QUIET ERROR_QUIET)
+  file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/matrix_probe.spv")
+  if(MATRIX_PROBE EQUAL 0)
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/apex_matrix_w${WAVE}.spv"
+      COMMAND Vulkan::glslc --target-env=vulkan1.2 -O -DWAVE=${WAVE}
+      "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_matrix.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/apex_matrix_w${WAVE}.spv"
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_matrix.comp" VERBATIM)
+    add_custom_target(matrix_w${WAVE} ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/apex_matrix_w${WAVE}.spv")
+    add_dependencies(biocompute_apex_matrix matrix_w${WAVE})
+  else()
+    file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/apex_matrix_w${WAVE}.spv")
+    message(STATUS "Apex matrix wave ${WAVE}: compiler unavailable")
+  endif()
+endforeach()
+add_test(NAME apex_matrix_invalid COMMAND biocompute_apex_matrix 17 16 16 "${CMAKE_CURRENT_BINARY_DIR}" 0 32 3)
+set_tests_properties(apex_matrix_invalid PROPERTIES WILL_FAIL TRUE)
+# Matrix execution deliberately not part of default CTest on unknown physical GPUs.
