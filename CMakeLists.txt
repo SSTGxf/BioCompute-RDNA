@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(BioComputeRDNA VERSION 0.9.1 LANGUAGES CXX)
+project(BioComputeRDNA VERSION 0.9.2 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Vulkan REQUIRED COMPONENTS glslc)
@@ -140,3 +140,34 @@ set_tests_properties(endurance_invalid PROPERTIES WILL_FAIL TRUE)
 if(Python3_Interpreter_FOUND)
   add_test(NAME endurance_report_unit COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_endurance_report.py")
 endif()
+
+# v0.9.2 architecture tuning candidates. Preserve original variant IDs.
+foreach(DEPTH 8 32)
+  foreach(HALF 0 1)
+    set(NAME gemm_depth${DEPTH})
+    if(HALF)
+      string(APPEND NAME "_half")
+    endif()
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${NAME}.spv"
+      COMMAND Vulkan::glslc --target-env=vulkan1.1 -O -DDEPTH=${DEPTH} -DNATIVE_HALF=${HALF}
+      "${CMAKE_CURRENT_SOURCE_DIR}/shaders/gemm_depth.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/${NAME}.spv"
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/gemm_depth.comp" VERBATIM)
+    list(APPEND ARCH_SHADERS "${CMAKE_CURRENT_BINARY_DIR}/${NAME}.spv")
+  endforeach()
+endforeach()
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/gemm_vector16.spv"
+  COMMAND Vulkan::glslc --target-env=vulkan1.1 -O -DVECTOR_FP32=1
+  "${CMAKE_CURRENT_SOURCE_DIR}/shaders/gemm_depth.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/gemm_vector16.spv"
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/gemm_depth.comp" VERBATIM)
+add_custom_target(arch_shaders ALL DEPENDS ${ARCH_SHADERS} "${CMAKE_CURRENT_BINARY_DIR}/gemm_vector16.spv")
+foreach(TARGET biocompute_tune biocompute_stream biocompute_endurance)
+  add_dependencies(${TARGET} arch_shaders)
+endforeach()
+add_test(NAME arch_vector_aligned COMMAND biocompute_tune fp32 37 68 36 "${CMAKE_CURRENT_BINARY_DIR}" 0 vector16 3 relu)
+add_test(NAME arch_vector_unaligned COMMAND biocompute_tune fp32 37 67 35 "${CMAKE_CURRENT_BINARY_DIR}" 0 vector16 3)
+set_tests_properties(arch_vector_unaligned PROPERTIES WILL_FAIL TRUE)
+add_test(NAME arch_vector_wrong_precision COMMAND biocompute_tune packed 37 68 36 "${CMAKE_CURRENT_BINARY_DIR}" 0 vector16 3)
+set_tests_properties(arch_vector_wrong_precision PROPERTIES WILL_FAIL TRUE)
+foreach(DEPTH 8 32)
+  add_test(NAME arch_depth${DEPTH}_odd COMMAND biocompute_tune fp32 33 65 31 "${CMAKE_CURRENT_BINARY_DIR}" 0 depth${DEPTH} 3)
+endforeach()
