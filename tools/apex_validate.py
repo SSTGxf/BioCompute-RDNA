@@ -33,7 +33,7 @@ def main():
         print(i,mode,[m,n,k],choice,r["status"],flush=True)
     passed=sum(x["status"]=="pass" for x in rows)
     skipped=sum(x["status"]=="skip" and x["precision"].startswith("native") for x in rows)
-    report={"version":"0.9.3","seed":a.seed,"binary_sha256":sha256(exe),
+    report={"version":"0.9.3.1","seed":a.seed,"binary_sha256":sha256(exe),
             "shader_sha256":{x.name:sha256(x) for x in sorted(build.glob("*.spv"))},
             "passed":passed,"skipped":skipped,"failed":len(rows)-passed-skipped,"runs":rows}
     a.out.parent.mkdir(parents=True,exist_ok=True)
