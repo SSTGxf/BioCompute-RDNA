@@ -171,3 +171,7 @@ set_tests_properties(arch_vector_wrong_precision PROPERTIES WILL_FAIL TRUE)
 foreach(DEPTH 8 32)
   add_test(NAME arch_depth${DEPTH}_odd COMMAND biocompute_tune fp32 33 65 31 "${CMAKE_CURRENT_BINARY_DIR}" 0 depth${DEPTH} 3)
 endforeach()
+
+if(Python3_Interpreter_FOUND)
+  add_test(NAME arch_tuning_unit COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tune_arch.py")
+endif()
