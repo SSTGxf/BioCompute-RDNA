@@ -49,7 +49,7 @@ struct Runtime {
     void init(const std::filesystem::path& dir,U device,U b,U t,U d,U heads,U layersN,U vocab,float dropout,float rate){
         B=b;T=t;D=d;A=heads;L=layersN;V=vocab;R=B*T;H=4*D;P=B*A*T*T;drop=dropout;lr=rate;
         req(B&&T&&D&&A&&L&&V&&D%A==0&&R<=1024&&V>=2&&drop>=0&&drop<.5&&lr>0&&lr<=.1,"Invalid native shape/config");
-        U largest=std::max({V*D,H*D,R*V,R*H,P});e.init(device,dir,uint64_t(largest)*4,true);
+        U largest=std::max({V*D,H*D,R*V,R*H,P});e.init(device,dir,uint64_t(largest)*8,true);
         e.loadExtra(dir,132,"apex_v2_gemm.spv");e.loadExtra(dir,133,"apex_v2_ops.spv");e.loadExtra(dir,134,"apex_v2_attention.spv");e.loadExtra(dir,135,"apex_v2_vector.spv");
         e.setArena(true);e.setDescriptorReuse(true);dummy=tensor(1);e.upload(dummy,Vec{0});
         emb=weight("token_emb.weight",V*D);pos=weight("pos_emb.weight",T*D);
@@ -130,7 +130,7 @@ struct Runtime {
             e.begin();size_t end=std::min(start+64,params.size());
             for(size_t i=start;i<end;++i){auto& p=params[i];
                 op(14,p.g,clip,scaled,dummy,p.count,0,0,std::min<U>(4096,(p.count+63)/64));
-                e.training(p.w,scaled,p.next,p.state,p.count,rateBits,step,5);e.barrier();
+                op(15,p.w,scaled,p.next,p.state,p.count,rateBits,step,std::min<U>(4096,(p.count+63)/64));
             }
             e.submit();for(size_t i=start;i<end;++i)std::swap(params[i].w,params[i].next);
         }
