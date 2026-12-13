@@ -2,7 +2,7 @@
 #include "engine.cpp"
 struct NumericError:std::runtime_error{using std::runtime_error::runtime_error;};
 struct Options {
-    U accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; bool pooled=true,optimized=true,recompute=false,autotune=false,mixed=false; uint64_t budget=0; std::string initial,stop;
+    U accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; bool pooled=true,optimized=true,recompute=false,autotune=false,mixed=false; uint64_t budget=0; std::string initial,stop,cache;
 };
 struct Param {
     size_t w,next,g,state; U count; std::string name; size_t acc=0,accNext=0;
@@ -78,7 +78,7 @@ struct Runtime {
     void init(const std::filesystem::path& dir,U device,U b,U t,U d,U heads,U layersN,U vocab,float dropout,float rate){
         shaderDir=dir;B=b;T=t;D=d;A=heads;L=layersN;V=vocab;R=B*T;H=4*D;P=B*A*T*T;drop=dropout;lr=baseLR=rate;
         req(B&&T&&D&&A&&L&&V&&D%A==0&&R<=1024&&V>=2&&drop>=0&&drop<.5&&lr>0&&lr<=.1,"Invalid native shape/config");
-        U largest=std::max({V*D,H*D,R*V,R*H,P});e.init(device,dir,uint64_t(largest)*8,true);
+        U largest=std::max({V*D,H*D,R*V,R*H,P});e.setPipelineCachePath(options.cache);e.init(device,dir,uint64_t(largest)*8,true);
         e.loadExtra(dir,132,"apex_v2_gemm.spv");e.loadExtra(dir,133,"apex_v2_ops.spv");e.loadExtra(dir,134,"apex_v2_attention.spv");e.loadExtra(dir,135,"apex_v2_vector.spv");if(options.mixed){e.loadExtra(dir,136,"apex_v2_half.spv");}
         if(options.budget)e.setAllocationLimit(options.budget);e.setArena(options.pooled);e.setDescriptorReuse(true);dummy=tensor(1);e.upload(dummy,Vec{0});if(options.mixed){halfA=tensor((size_t(largest)+1)/2);halfB=tensor((size_t(largest)+1)/2);}
         emb=weight("token_emb.weight",V*D);pos=weight("pos_emb.weight",T*D);
@@ -225,7 +225,7 @@ static Options readOptions(const char* path){
     Options o;std::ifstream f(path);req(bool(f),"Options open");std::string line;std::map<std::string,bool> seen;
     while(std::getline(f,line)){if(line.empty()||line[0]=='#')continue;auto at=line.find('=');req(at!=std::string::npos,"Options syntax");auto k=line.substr(0,at),v=line.substr(at+1);req(!seen[k],"Duplicate option");seen[k]=true;
         auto u=[&](U max){return parse(v.c_str(),max);};auto fl=[&](){size_t end=0;float x=std::stof(v,&end);req(end==v.size()&&std::isfinite(x),"Invalid option number");return x;};
-        if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else throw std::runtime_error("Unknown option: "+k);
+        if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else if(k=="cache_file")o.cache=v;else throw std::runtime_error("Unknown option: "+k);
     }req(o.accumulation&&o.warmup<=o.schedule&&o.minLR>=0&&o.decay>=0&&o.decay<=1&&o.clip>0&&!(o.mixed&&o.autotune),"Invalid options");return o;
 }
 int main(int argc,char** argv){try{
@@ -238,11 +238,11 @@ int main(int argc,char** argv){try{
     req(steps&&B&&T&&D&&A&&L&&V&&opt.minLR<=lr,"Positive config required");req(opt.accumulation==1||dataMode,"Accumulation requires corpus mode");
     uint64_t dataKey=14695981039346656037ull;std::vector<U> train,val;
     if(dataMode){train=corpus(argv[13],V,T,dataKey);val=corpus(argv[14],V,T,dataKey);req(!std::filesystem::equivalent(argv[13],argv[14]),"Train and validation paths identical");req(!std::filesystem::exists(argv[15]),"Output exists");}
-    Runtime r;r.options=opt;r.init(argv[8],device,B,T,D,A,L,V,dropout,lr);
+    Runtime r;r.options=opt;r.init(argv[8],device,B,T,D,A,L,V,dropout,lr);r.e.memoryReport();
     if(generateMode){req(B==1,"Generation requires batch 1");r.restore(argv[13],0,true);r.drop=0;uint64_t hash=0; 
         std::ifstream in(argv[14],std::ios::binary|std::ios::ate);req(bool(in),"Prompt open");auto bytes=in.tellg();req(bytes>0&&bytes%4==0&&bytes<=4*100000,"Invalid prompt");std::vector<U> ids(size_t(bytes)/4);in.seekg(0);in.read(reinterpret_cast<char*>(ids.data()),bytes);req(bool(in),"Prompt read");for(U id:ids)req(id<V,"Prompt token");U count=parse(argv[16],1024);req(count&&!std::filesystem::exists(argv[15]),"Invalid generation output");std::vector<U> result; 
         for(U i=0;i<count;i++){U len=U(std::min<size_t>(T,ids.size()));Vec x(T,0),y(T,0);for(U j=0;j<len;j++)x[j]=float(ids[ids.size()-len+j]);r.batch(x,y);r.forward(i);auto logits=r.e.download(r.logits);auto begin=logits.begin()+size_t(len-1)*V;U token=U(std::max_element(begin,begin+V)-begin);ids.push_back(token);result.push_back(token);} 
-        std::ofstream out(argv[15],std::ios::binary);out.write(reinterpret_cast<const char*>(result.data()),result.size()*4);req(bool(out),"Generation write");std::cout<<"generated_tokens="<<count<<"\\nPASS\\n";return 0;}
+        std::ofstream out(argv[15],std::ios::binary);out.write(reinterpret_cast<const char*>(result.data()),result.size()*4);req(bool(out),"Generation write");r.e.savePipelineCache();std::cout<<"generated_tokens="<<count<<"\\nPASS\\n";return 0;}
     if(dataMode){auto mix=[&](U x){dataKey^=x;dataKey*=1099511628211ull;};if(opt.accumulation!=1||opt.schedule||opt.decay!=.01f||opt.clip!=1.f){mix(opt.accumulation);mix(opt.warmup);mix(opt.schedule);for(float x:{opt.minLR,opt.decay,opt.clip}){U bits;std::memcpy(&bits,&x,4);mix(bits);}}}
     U startStep=0;
     if(dataMode&&argc==17)startStep=r.restore(argv[16],dataKey);
@@ -283,5 +283,5 @@ int main(int argc,char** argv){try{
         r.drop=0;double mean=0;for(U i=0;i<4;++i){selectBatch(r,val,713u+i);r.forward(i);mean+=r.readLoss();}r.drop=dropout;
         std::cout<<"validation_loss="<<mean/4<<" validation_batches=4\n";r.checkpoint(argv[15],completed,dataKey);
     }
-    r.e.memoryReport();std::cout<<"PASS\n";return 0;
+    r.e.savePipelineCache();r.e.memoryReport();std::cout<<"PASS\n";return 0;
 }catch(const std::exception& ex){std::cerr<<ex.what()<<"\n";return 1;}}
