@@ -1,0 +1,81 @@
+#version 450
+#ifndef DEPTH
+#define DEPTH 16
+#endif
+#ifndef NATIVE_HALF
+#define NATIVE_HALF 0
+#endif
+#ifndef VECTOR_FP32
+#define VECTOR_FP32 0
+#endif
+#if NATIVE_HALF
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#endif
+layout(local_size_x=8,local_size_y=8) in;
+#if VECTOR_FP32
+layout(std430,set=0,binding=0) readonly buffer A { vec4 a[]; };
+layout(std430,set=0,binding=1) readonly buffer B { vec4 b[]; };
+#else
+layout(std430,set=0,binding=0) readonly buffer A { uint a[]; };
+layout(std430,set=0,binding=1) readonly buffer B { uint b[]; };
+#endif
+layout(std430,set=0,binding=2) writeonly buffer C { float c[]; };
+layout(std430,set=0,binding=3) readonly buffer Bias { float bias[]; };
+layout(push_constant) uniform Params { uint m,n,k,flags; } p;
+shared float sa[32][DEPTH+1];
+shared float sb[DEPTH][33];
+#if !VECTOR_FP32
+float readA(uint i){return (p.flags&1u)==0u?uintBitsToFloat(a[i]):unpackHalf2x16(a[i>>1])[i&1u];}
+float readB(uint i){return (p.flags&1u)==0u?uintBitsToFloat(b[i]):unpackHalf2x16(b[i>>1])[i&1u];}
+#endif
+void main(){
+    uint lx=gl_LocalInvocationID.x,ly=gl_LocalInvocationID.y,lane=ly*8u+lx;
+    uint r0=gl_WorkGroupID.y*32u,c0=gl_WorkGroupID.x*32u;
+    vec4 acc[4];for(uint i=0u;i<4u;++i)acc[i]=vec4(0);
+    for(uint t=0u;t<p.k;t+=uint(DEPTH)){
+#if VECTOR_FP32
+        // Host enforces FP32 and row strides divisible by four. No tail vector overread.
+        for(uint i=lane;i<32u*uint(DEPTH)/4u;i+=64u){
+            uint r=i/(uint(DEPTH)/4u),q=(i%(uint(DEPTH)/4u))*4u;
+            vec4 v=(r0+r<p.m&&t+q<p.k)?a[((r0+r)*p.k+t+q)/4u]:vec4(0);
+            for(uint z=0u;z<4u;++z)sa[r][q+z]=v[z];
+        }
+        for(uint i=lane;i<uint(DEPTH)*8u;i+=64u){
+            uint r=i/8u,q=(i%8u)*4u;
+            vec4 v=(t+r<p.k&&c0+q<p.n)?b[((t+r)*p.n+c0+q)/4u]:vec4(0);
+            for(uint z=0u;z<4u;++z)sb[r][q+z]=v[z];
+        }
+#else
+        for(uint i=lane;i<32u*uint(DEPTH);i+=64u){
+            uint r=i/uint(DEPTH),q=i%uint(DEPTH);
+            sa[r][q]=(r0+r<p.m&&t+q<p.k)?readA((r0+r)*p.k+t+q):0.0;
+        }
+        for(uint i=lane;i<uint(DEPTH)*32u;i+=64u){
+            uint r=i/32u,q=i%32u;
+            sb[r][q]=(t+r<p.k&&c0+q<p.n)?readB((t+r)*p.n+c0+q):0.0;
+        }
+#endif
+        barrier();
+        for(uint j=0u;j<uint(DEPTH);++j){
+            vec4 bv=vec4(sb[j][lx],sb[j][lx+8u],sb[j][lx+16u],sb[j][lx+24u]);
+            for(uint i=0u;i<4u;++i){
+                float av=sa[ly+i*8u][j];
+#if NATIVE_HALF
+                acc[i]+=vec4(f16vec4(av)*f16vec4(bv));
+#else
+                acc[i]=fma(vec4(av),bv,acc[i]);
+#endif
+            }
+        }
+        barrier();
+    }
+    for(uint i=0u;i<4u;++i)for(uint j=0u;j<4u;++j){
+        uint r=r0+ly+i*8u,col=c0+lx+j*8u;
+        if(r<p.m&&col<p.n){
+            float v=acc[i][j];
+            if((p.flags&2u)!=0u)v+=bias[col];
+            if((p.flags&4u)!=0u)v=max(v,0.0);
+            c[r*p.n+col]=v;
+        }
+    }
+}
