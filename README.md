@@ -1,4 +1,4 @@
-# BioCompute-RDNA v0.9.2
+# BioCompute-RDNA v0.9.3
 
 Private Vulkan AI compute research for AMD RDNA 1, initially targeting the RX 5700 XT and comparing against the Tesla T4. The integration bridge lives here; BioLLM and Yamanaka repositories remain unchanged.
 
@@ -213,3 +213,17 @@ The architecture tuner saves driver/device/shader-bound recommendations
 after separate discovery and confirmation runs; it does not automatically
 change production dispatch. The RX 9070 XT is not physically validated.
 Cooperative matrix acceleration is discovery-only, not enabled.
+
+
+## v0.9.3 — Project Apex
+
+See [Apex architecture, build commands and validation protocol](docs/APEX-V093.md).
+54 new precision-specific vector GEMM shaders, correctness-gated tuning
+and cache revalidation, optional device-local memory arena and reusable
+resident forward graph, endurance support for new kernel IDs, and an
+explicit experimental KHR cooperative-matrix executable. RDNA 1 remains
+the reference target; RDNA 4 matrix execution requires compiler and
+driver feature gates and physical correctness validation.
+Legacy training/bridge dispatch remains unchanged. Do not mistake
+software Vulkan validation for measured physical speed or complete
+GPU-resident BioGPT training.
