@@ -280,3 +280,13 @@ foreach(MODE split bf16 fp8)
 endforeach()
 add_test(NAME apex_split_invalid COMMAND biocompute_apex_extra split 5 7 3 "${CMAKE_CURRENT_BINARY_DIR}" 0 4 3)
 set_tests_properties(apex_split_invalid PROPERTIES WILL_FAIL TRUE)
+
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/apex_back.spv"
+  COMMAND Vulkan::glslc --target-env=vulkan1.1 -O "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_back.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/apex_back.spv"
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_back.comp" VERBATIM)
+add_custom_target(apex_back_shaders ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/apex_back.spv")
+add_executable(biocompute_apex_transformer src/apex_transformer.cpp)
+target_link_libraries(biocompute_apex_transformer PRIVATE Vulkan::Vulkan)
+add_dependencies(biocompute_apex_transformer engine_shaders tuned_shaders stream_shaders arch_shaders apex_back_shaders)
+add_test(NAME apex_transformer_resident COMMAND biocompute_apex_transformer 5 4 "${CMAKE_CURRENT_BINARY_DIR}" 0)
+set_tests_properties(apex_transformer_resident PROPERTIES TIMEOUT 120)
