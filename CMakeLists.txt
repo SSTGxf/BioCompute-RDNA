@@ -257,3 +257,26 @@ add_custom_target(apex_ping_shaders ALL DEPENDS ${APEX_PING_SHADERS})
 add_dependencies(biocompute_apex apex_ping_shaders)
 add_dependencies(biocompute_endurance apex_ping_shaders)
 add_test(NAME apex_ping_multitile COMMAND biocompute_apex fp32 37 68 100 "${CMAKE_CURRENT_BINARY_DIR}" 0 26 3 2 relu)
+
+foreach(REDUCE 0 1)
+  set(NAME apex_split)
+  if(REDUCE)
+    set(NAME apex_split_reduce)
+  endif()
+  add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${NAME}.spv"
+    COMMAND Vulkan::glslc --target-env=vulkan1.1 -O -DREDUCE=${REDUCE} "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_split.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/${NAME}.spv"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_split.comp" VERBATIM)
+  list(APPEND EXTRA_SHADERS "${CMAKE_CURRENT_BINARY_DIR}/${NAME}.spv")
+endforeach()
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/apex_lowprec.spv"
+  COMMAND Vulkan::glslc --target-env=vulkan1.1 -O "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_lowprec.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/apex_lowprec.spv"
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_lowprec.comp" VERBATIM)
+add_custom_target(apex_extra_shaders ALL DEPENDS ${EXTRA_SHADERS} "${CMAKE_CURRENT_BINARY_DIR}/apex_lowprec.spv")
+add_executable(biocompute_apex_extra src/apex_extra.cpp)
+target_link_libraries(biocompute_apex_extra PRIVATE Vulkan::Vulkan)
+add_dependencies(biocompute_apex_extra engine_shaders tuned_shaders stream_shaders arch_shaders apex_extra_shaders)
+foreach(MODE split bf16 fp8)
+  add_test(NAME apex_extra_${MODE} COMMAND biocompute_apex_extra ${MODE} 17 19 37 "${CMAKE_CURRENT_BINARY_DIR}" 0 4 3)
+endforeach()
+add_test(NAME apex_split_invalid COMMAND biocompute_apex_extra split 5 7 3 "${CMAKE_CURRENT_BINARY_DIR}" 0 4 3)
+set_tests_properties(apex_split_invalid PROPERTIES WILL_FAIL TRUE)
