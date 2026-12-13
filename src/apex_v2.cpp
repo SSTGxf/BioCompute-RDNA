@@ -141,30 +141,76 @@ struct Runtime {
         if(gradients){put(logits);for(auto& p:params)put(p.g);}
         else for(auto& p:params)put(p.w);
     }
+    void checkpoint(const std::filesystem::path& path,U step,uint64_t dataKey){
+        req(!std::filesystem::exists(path),"Checkpoint exists");
+        auto temp=path;temp+=".partial";req(!std::filesystem::exists(temp),"Partial checkpoint exists");
+        std::ofstream f(temp,std::ios::binary);req(bool(f),"Checkpoint open");
+        auto put=[&](const void* a,size_t n){f.write(static_cast<const char*>(a),n);req(bool(f),"Checkpoint write");};
+        U db,lb;std::memcpy(&db,&drop,4);std::memcpy(&lb,&lr,4);
+        std::array<U,12> header{0x32435442u,1,B,T,D,A,L,V,db,lb,step,U(params.size())};
+        put(header.data(),header.size()*4);put(&dataKey,8);
+        for(auto& p:params)for(auto id:{p.w,p.state}){auto v=e.download(id);for(float x:v)req(std::isfinite(x),"Nonfinite checkpoint");put(v.data(),v.size()*4);}
+        f.close();req(bool(f),"Checkpoint close");std::filesystem::rename(temp,path);
+    }
+    U restore(const std::filesystem::path& path,uint64_t dataKey){
+        std::ifstream f(path,std::ios::binary);req(bool(f),"Checkpoint open");
+        auto get=[&](void* a,size_t n){f.read(static_cast<char*>(a),n);req(bool(f),"Checkpoint truncated");};
+        std::array<U,12> h{};get(h.data(),h.size()*4);uint64_t key;get(&key,8);
+        U db,lb;std::memcpy(&db,&drop,4);std::memcpy(&lb,&lr,4);
+        req(h[0]==0x32435442u&&h[1]==1&&h[2]==B&&h[3]==T&&h[4]==D&&h[5]==A&&h[6]==L&&h[7]==V&&h[8]==db&&h[9]==lb&&h[11]==params.size()&&key==dataKey,"Checkpoint configuration or corpus mismatch");
+        for(auto& p:params)for(auto id:{p.w,p.state}){
+            Vec a(e.v2BufferBytes(id)/4);get(a.data(),a.size()*4);for(float x:a)req(std::isfinite(x),"Nonfinite checkpoint");e.upload(id,a);
+        }
+        req(f.peek()==std::char_traits<char>::eof(),"Unexpected checkpoint data");return h[10];
+    }
     void load(std::istream& f){
         for(auto& p:params){Vec a(p.count);f.read(reinterpret_cast<char*>(a.data()),a.size()*4);req(bool(f),"Weight file truncated");for(float v:a)req(std::isfinite(v),"Nonfinite weight");e.upload(p.w,a);}
         req(f.peek()==std::char_traits<char>::eof(),"Unexpected weight data");
     }
 };
+static std::vector<U> corpus(const std::filesystem::path& path,U vocab,U context,uint64_t& hash){
+    std::ifstream f(path,std::ios::binary|std::ios::ate);req(bool(f),"Corpus open");
+    auto bytes=f.tellg();req(bytes>0&&bytes%4==0&&bytes<=uint64_t(512)*1024*1024,"Invalid corpus size");
+    std::vector<U> data(size_t(bytes)/4);f.seekg(0);f.read(reinterpret_cast<char*>(data.data()),bytes);req(bool(f)&&data.size()>context,"Invalid corpus read");
+    for(U x:data){req(x<vocab,"Corpus token outside vocabulary");hash^=x;hash*=1099511628211ull;}
+    hash^=data.size();hash*=1099511628211ull;return data;
+}
+static void selectBatch(Runtime& r,const std::vector<U>& data,U seed){
+    std::mt19937 rng(seed);std::uniform_int_distribution<size_t> pick(0,data.size()-r.T-1);
+    Vec x(r.R),y(r.R);for(U b=0;b<r.B;b++){size_t offset=pick(rng);
+        for(U t=0;t<r.T;t++){x[b*r.T+t]=float(data[offset+t]);y[b*r.T+t]=float(data[offset+t+1]);}}
+    r.batch(x,y);
+}
 int main(int argc,char** argv){try{
-    req(argc==12||argc==14,"Usage: biocompute_apex_v2 B T D heads layers vocab steps shader_dir device dropout lr [weights.bin evidence.bin]");
+    bool dataMode=(argc==16||argc==17)&&std::string(argv[12])=="--corpus";
+    req(argc==12||argc==14||dataMode,"Usage: biocompute_apex_v2 B T D heads layers vocab steps shader_dir device dropout lr [weights.bin evidence.bin | --corpus train.u32 val.u32 checkpoint.bin [resume.bin]]");
     U B=parse(argv[1],8),T=parse(argv[2],128),D=parse(argv[3],640),A=parse(argv[4],32),L=parse(argv[5],10),V=parse(argv[6],8000),steps=parse(argv[7],100000),device=parse(argv[9],1024);
     size_t end=0;float dropout=std::stof(argv[10],&end);req(end==std::strlen(argv[10]),"Invalid dropout");float lr=std::stof(argv[11],&end);req(end==std::strlen(argv[11]),"Invalid LR");
     req(steps&&B&&T&&D&&A&&L&&V,"Positive config required");
+    uint64_t dataKey=14695981039346656037ull;std::vector<U> train,val;
+    if(dataMode){train=corpus(argv[13],V,T,dataKey);val=corpus(argv[14],V,T,dataKey);req(!std::filesystem::equivalent(argv[13],argv[14]),"Train and validation paths identical");req(!std::filesystem::exists(argv[15]),"Output exists");}
     Runtime r;r.init(argv[8],device,B,T,D,A,L,V,dropout,lr);
+    U startStep=0;
+    if(dataMode&&argc==17)startStep=r.restore(argv[16],dataKey);
+    req(startStep<steps,"Resume step must precede target step");
     if(argc==14){std::ifstream f(argv[12],std::ios::binary);req(bool(f),"Cannot read weights");r.load(f);}
-    Vec x(B*T),y(B*T);for(U i=0;i<B*T;++i){x[i]=float(i%V);y[i]=float((i+1)%V);}r.batch(x,y);
+    if(!dataMode){Vec x(B*T),y(B*T);for(U i=0;i<B*T;++i){x[i]=float(i%V);y[i]=float((i+1)%V);}r.batch(x,y);}
     std::ofstream evidence;
     if(argc==14){req(!std::filesystem::exists(argv[13]),"Evidence already exists");evidence.open(argv[13],std::ios::binary);req(bool(evidence),"Cannot write evidence");}
     auto start=std::chrono::steady_clock::now();double initial=0;
-    for(U step=0;step<steps;++step){
+    for(U step=startStep;step<steps;++step){
+        if(dataMode)selectBatch(r,train,42u+step*0x9e3779b9u);
         r.forward(step);r.backward(step);
-        double loss=r.readLoss();if(step==0){initial=loss;if(evidence.is_open())r.save(evidence,true);}
+        double loss=r.readLoss();if(step==startStep){initial=loss;if(evidence.is_open())r.save(evidence,true);}
         r.update(step+1);std::cout<<"step="<<step+1<<" loss="<<loss<<std::endl;
     }
     r.forward(steps);double last=r.readLoss();
     if(evidence.is_open())r.save(evidence);
     double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
     std::cout<<"initial_loss="<<initial<<" final_loss="<<last<<" training_wall_seconds_including_validation="<<elapsed<<"\n";
+    if(dataMode){
+        r.drop=0;double mean=0;for(U i=0;i<4;++i){selectBatch(r,val,713u+i);r.forward(i);mean+=r.readLoss();}r.drop=dropout;
+        std::cout<<"validation_loss="<<mean/4<<" validation_batches=4\n";r.checkpoint(argv[15],steps,dataKey);
+    }
     r.e.memoryReport();std::cout<<"PASS\n";return 0;
 }catch(const std::exception& ex){std::cerr<<ex.what()<<"\n";return 1;}}
