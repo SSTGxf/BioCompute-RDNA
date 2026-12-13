@@ -7,10 +7,10 @@ static double pct(std::vector<double> x,double p){
     size_t lo=size_t(i),hi=std::min(lo+1,x.size()-1);return x[lo]+(x[hi]-x[lo])*(i-lo);
 }
 int main(int argc,char** argv){try{
-    req(argc>=9&&argc<=12,"Usage: biocompute_tune fp32|packed|native M N K shader_dir device_index baseline|tile16|tile32|tile64|auto repeats [plain|bias|relu] [batch_dispatches] [subgroup_0_32_64]");
+    req(argc>=9&&argc<=12,"Usage: biocompute_tune fp32|packed|native M N K shader_dir device_index baseline|tile16|tile32|tile64|depth8|depth32|vector16|auto repeats [plain|bias|relu] [batch_dispatches] [subgroup_0_32_64]");
     std::string mode=argv[1],selection=argv[7],epilogue=argc>=10?argv[9]:"plain";
     req(mode=="fp32"||mode=="packed"||mode=="native","Invalid precision");
-    req(selection=="baseline"||selection=="tile16"||selection=="tile32"||selection=="tile64"||selection=="auto","Invalid selection");
+    req(selection=="baseline"||selection=="tile16"||selection=="tile32"||selection=="tile64"||selection=="depth8"||selection=="depth32"||selection=="vector16"||selection=="auto","Invalid selection");
     req(epilogue=="plain"||epilogue=="bias"||epilogue=="relu","Invalid epilogue");
     U m=parse(argv[2],1024),n=parse(argv[3],1024),k=parse(argv[4],1024),device=parse(argv[6],1024),reps=parse(argv[8],100);
     req(m&&n&&k&&reps>=3,"Positive shape and 3..100 samples required");
@@ -33,9 +33,10 @@ int main(int argc,char** argv){try{
     }
     const auto ref=cpuGemm(av,bv,bias,m,n,k,flags);
     std::vector<Sample> candidates;
-    for(U v=0;v<4;++v){
-        if(selection!="auto"&&selection!=(v==0?"baseline":v==1?"tile16":v==2?"tile32":"tile64"))continue;
-        if(!e.hasVariant(v,native)){std::cout<<"candidate_unavailable="<<v<<"\n";continue;}
+    const char* names[]={"baseline","tile16","tile32","tile64","depth8","depth32","vector16"};
+    for(U v=0;v<7;++v){
+        if(selection!="auto"&&selection!=names[v])continue;
+        if(!e.hasVariant(v,native)||(v==6&&(packed||n%4||k%4))){std::cout<<"candidate_unavailable="<<v<<"\n";continue;}
         candidates.push_back({v,{},{}});
     }
     req(!candidates.empty(),"No supported candidates");
