@@ -1,0 +1,29 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,set=0,binding=0) readonly buffer A { uint a[]; };
+layout(std430,set=0,binding=1) readonly buffer B { uint b[]; };
+layout(std430,set=0,binding=2) writeonly buffer C { float c[]; };
+layout(std430,set=0,binding=3) readonly buffer D { float d[]; };
+layout(push_constant) uniform Params { uint m,n,k,flags; } p;
+// BF16 or finite-only E4M3FN storage; not native matrix instructions.
+float fp8(uint x){
+    uint e=(x>>3u)&15u,m=x&7u;
+    if(e==15u&&m==7u)return uintBitsToFloat(0x7fc00000u);
+    float v=e==0u?float(m)*exp2(-9.0):(1.0+float(m)/8.0)*exp2(float(e)-7.0);
+    return (x&128u)!=0u?-v:v;
+}
+float decode(uint word,uint i){
+    if((p.flags&1u)==0u)return uintBitsToFloat(((word>>((i&1u)*16u))&65535u)<<16u);
+    return fp8((word>>((i&3u)*8u))&255u);
+}
+void main(){
+    uint col=gl_GlobalInvocationID.x,row=gl_GlobalInvocationID.y;
+    if(row>=p.m||col>=p.n)return;
+    uint shift=(p.flags&1u)==0u?1u:2u;
+    float sum=0;
+    for(uint j=0u;j<p.k;++j){
+        uint ia=row*p.k+j,ib=j*p.n+col;
+        sum=fma(decode(a[ia>>shift],ia),decode(b[ib>>shift],ib),sum);
+    }
+    c[row*p.n+col]=sum;
+}
