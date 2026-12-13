@@ -20,7 +20,8 @@ using U=uint32_t;
 using Vec=std::vector<float>;
 static void ck(VkResult r,const char* s){if(r!=VK_SUCCESS)throw std::runtime_error(std::string(s)+": "+std::to_string(r));}
 static void req(bool b,const char* s){if(!b)throw std::runtime_error(s);}
-struct Buf{VkBuffer b{};VkDeviceMemory m{};VkDeviceSize size{};void* map{};U memoryType{};};
+struct Buf{VkBuffer b{};VkDeviceMemory m{};VkDeviceSize size{};void* map{};U memoryType{};bool pooled{};};
+struct ArenaBlock{VkDeviceMemory memory{};VkDeviceSize size{},used{};U type{};};
 struct P{U m,n,k,flags;};
 static_assert(sizeof(P)==16);
 class Engine{
@@ -28,7 +29,7 @@ class Engine{
     VkPhysicalDeviceMemoryProperties mem{};VkCommandPool pool{};VkCommandBuffer cmd{};
     VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
     VkDescriptorPool dp{};std::array<VkPipeline,73> pipes{};std::vector<Buf> bufs;
-    VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false;bool matrixEnabled=false;
+    VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false;bool matrixEnabled=false;bool useArena=false;std::vector<ArenaBlock> arenas;
     U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{};
 public:
     Engine()=default;Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
@@ -41,7 +42,8 @@ public:
         if(dsl)vkDestroyDescriptorSetLayout(dev,dsl,nullptr);
         if(query)vkDestroyQueryPool(dev,query,nullptr);
         if(fence)vkDestroyFence(dev,fence,nullptr);
-        for(auto& t:bufs){if(t.map)vkUnmapMemory(dev,t.m);if(t.b)vkDestroyBuffer(dev,t.b,nullptr);if(t.m)vkFreeMemory(dev,t.m,nullptr);}
+        for(auto& t:bufs){if(t.map)vkUnmapMemory(dev,t.m);if(t.b)vkDestroyBuffer(dev,t.b,nullptr);if(t.m&&!t.pooled)vkFreeMemory(dev,t.m,nullptr);}
+        for(auto& block:arenas)if(block.memory)vkFreeMemory(dev,block.memory,nullptr);
         vkDestroyDevice(dev,nullptr);}if(instance)vkDestroyInstance(instance,nullptr);}
     void init(U idx,const std::filesystem::path& dir,VkDeviceSize staging,bool tuned=false,U requestedSubgroup=0,bool enableMatrix=false){
         VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.3";
@@ -221,19 +223,51 @@ public:
         req(bufs.at(a).size>=uint64_t(m)*k*2&&bufs.at(b).size>=uint64_t(k)*n*2&&bufs.at(c).size>=uint64_t(m)*n*4,"Matrix buffer size");
         dispatch(72,{a,b,c,a},{m,n,k,0},n/16,m/16);
     }
+    void setArena(bool on){useArena=on;}
     void setDescriptorReuse(bool on){reuseDescriptors=on;}
     size_t alloc(VkDeviceSize size,bool host=false){
         req(size>0&&size%4==0&&(host||size<=prop.limits.maxStorageBufferRange),"Invalid buffer size");
         bufs.emplace_back();auto& b=bufs.back();b.size=size;
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};bi.size=size;bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;bi.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         if(!host)bi.usage|=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-        ck(vkCreateBuffer(dev,&bi,nullptr,&b.b),"buffer");VkMemoryRequirements mr{};vkGetBufferMemoryRequirements(dev,b.b,&mr);
+        ck(vkCreateBuffer(dev,&bi,nullptr,&b.b),"buffer");
+        VkMemoryDedicatedRequirements dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+        VkMemoryRequirements2 mr2{VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2};mr2.pNext=&dedicated;
+        VkBufferMemoryRequirementsInfo2 ri{VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2};ri.buffer=b.b;
+        vkGetBufferMemoryRequirements2(dev,&ri,&mr2);auto mr=mr2.memoryRequirements;
         VkMemoryPropertyFlags flags=host?(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT):VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
         U type=mem.memoryTypeCount;
         for(U i=0;i<mem.memoryTypeCount;++i)if((mr.memoryTypeBits&(1u<<i))&&(mem.memoryTypes[i].propertyFlags&flags)==flags){
             if(type==mem.memoryTypeCount||(!host&&(mem.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)&&!(mem.memoryTypes[i].propertyFlags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)))type=i;}
         req(type<mem.memoryTypeCount,"Required memory type unavailable");
-        VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ma.allocationSize=mr.size;ma.memoryTypeIndex=type;b.memoryType=type;ck(vkAllocateMemory(dev,&ma,nullptr,&b.m),"memory");allocated+=mr.size;ck(vkBindBufferMemory(dev,b.b,b.m,0),"bind");
+        b.memoryType=type;
+        VkDeviceSize offset=0;
+        if(useArena&&!host&&!dedicated.requiresDedicatedAllocation&&!dedicated.prefersDedicatedAllocation){
+            // Only device-local buffers, never images or mapped staging. Distinct aligned ranges.
+            const VkDeviceSize blockBytes=8ull*1024*1024;
+            if(mr.size<=blockBytes){
+                ArenaBlock* chosen=nullptr;
+                for(auto& block:arenas)if(block.type==type){
+                    auto start=(block.used+mr.alignment-1)/mr.alignment*mr.alignment;
+                    if(start<=block.size&&mr.size<=block.size-start){chosen=&block;offset=start;break;}
+                }
+                if(!chosen&&arenas.size()<16&&blockBytes<=mem.memoryHeaps[mem.memoryTypes[type].heapIndex].size){
+                    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ai.allocationSize=blockBytes;ai.memoryTypeIndex=type;
+                    VkDeviceMemory memory{};
+                    if(vkAllocateMemory(dev,&ai,nullptr,&memory)==VK_SUCCESS){
+                        arenas.push_back({memory,blockBytes,0,type});allocated+=blockBytes;chosen=&arenas.back();offset=0;
+                    }
+                }
+                if(chosen){b.m=chosen->memory;b.pooled=true;chosen->used=offset+mr.size;}
+            }
+        }
+        if(!b.pooled){
+            VkMemoryDedicatedAllocateInfo dai{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};dai.buffer=b.b;
+            VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ma.allocationSize=mr.size;ma.memoryTypeIndex=type;
+            if(dedicated.requiresDedicatedAllocation||dedicated.prefersDedicatedAllocation)ma.pNext=&dai;
+            ck(vkAllocateMemory(dev,&ma,nullptr,&b.m),"memory");allocated+=mr.size;offset=0;
+        }
+        ck(vkBindBufferMemory(dev,b.b,b.m,offset),"bind");
         if(host)ck(vkMapMemory(dev,b.m,0,size,0,&b.map),"map staging");
         return bufs.size()-1;
     }
@@ -326,7 +360,9 @@ public:
     }
     void zero(size_t id){vkCmdFillBuffer(cmd,bufs.at(id).b,0,VK_WHOLE_SIZE,0);}
     bool hasNativeHalf()const{return nativeHalf;}
-    void memoryReport(){std::cout<<"allocated_bytes_including_staging="<<allocated<<" allocations="<<bufs.size()<<"\n";}
+    void memoryReport(){size_t pooled=0;for(auto& b:bufs)if(b.pooled)++pooled;
+        std::cout<<"allocated_bytes_including_staging="<<allocated<<" buffers="<<bufs.size()
+                 <<" allocations="<<bufs.size()-pooled+arenas.size()<<" pooled_buffers="<<pooled<<" arena_blocks="<<arenas.size()<<"\n";}
 };
 static Vec randomVec(size_t n,std::mt19937& rng){Vec x(n);std::uniform_real_distribution<float>d(-1,1);for(auto& v:x)v=d(rng);return x;}
 static Vec cpuGemm(const Vec& a,const Vec& b,const Vec& bias,U m,U n,U k,U flags){
