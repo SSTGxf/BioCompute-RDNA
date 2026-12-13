@@ -159,7 +159,7 @@ public:
         std::array<VkDescriptorSetLayoutBinding,4> bs{};for(U i=0;i<4;++i)bs[i]={i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};dl.bindingCount=4;dl.pBindings=bs.data();ck(vkCreateDescriptorSetLayout(dev,&dl,nullptr,&dsl),"layout");
         VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,16};VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pli.setLayoutCount=1;pli.pSetLayouts=&dsl;pli.pushConstantRangeCount=1;pli.pPushConstantRanges=&range;ck(vkCreatePipelineLayout(dev,&pli,nullptr,&pl),"pipeline layout");
-        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,128};VkDescriptorPoolCreateInfo pd{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pd.maxSets=32;pd.poolSizeCount=1;pd.pPoolSizes=&ps;ck(vkCreateDescriptorPool(dev,&pd,nullptr,&dp),"descriptor pool");
+        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1024};VkDescriptorPoolCreateInfo pd{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pd.maxSets=256;pd.poolSizeCount=1;pd.pPoolSizes=&ps;ck(vkCreateDescriptorPool(dev,&pd,nullptr,&dp),"descriptor pool");
         const char* names[]={"gemm_rect.spv","pack.spv","neural.spv","gemm_half.spv","train.spv","gemm_tuned16.spv","gemm_tuned32.spv","gemm_tuned16_half.spv","gemm_tuned32_half.spv","gemm_tuned64.spv","gemm_tuned64_half.spv","stream_scalar.spv","stream_vector.spv","gemm_depth8.spv","gemm_depth8_half.spv","gemm_depth32.spv","gemm_depth32_half.spv","gemm_vector16.spv"};
         for(U i=0;i<(tuned?18u:5u);++i){
             if((i==3||i==7||i==8||i==10||i==14||i==16)&&!nativeHalf)continue;
@@ -246,6 +246,12 @@ public:
         auto need=[&](uint64_t x){return ((x+(fp8?3:1))/(fp8?4:2))*4;};
         req(m&&n&&k&&bufs.at(a).size>=need(uint64_t(m)*k)&&bufs.at(b).size>=need(uint64_t(k)*n)&&bufs.at(c).size>=uint64_t(m)*n*4,"Low precision buffers");
         dispatch(129,{a,b,c,a},{m,n,k,U(fp8)},(n+7)/8,(m+7)/8);
+    }
+    void backwardOp(size_t a,size_t b,size_t c,U m,U n,U k,U mode){
+        auto bytes=uint64_t(m)*n*4;
+        req(m&&n&&mode<=3&&bytes<=uint64_t(UINT32_MAX-63)*4&&bufs.at(a).size>=bytes&&bufs.at(c).size>=bytes
+            &&(mode==0||bufs.at(b).size>=bytes)&&(mode>1||(m==n&&k)),"Invalid backward op");
+        dispatch(130,{a,b,c,a},{m,n,k,mode},U((uint64_t(m)*n+63)/64));
     }
     void setArena(bool on){useArena=on;}
     void setDescriptorReuse(bool on){reuseDescriptors=on;}
