@@ -237,3 +237,23 @@ set_tests_properties(apex_matrix_invalid PROPERTIES WILL_FAIL TRUE)
 add_dependencies(biocompute_endurance apex_shaders)
 add_test(NAME apex_endurance COMMAND biocompute_endurance fp32 35 40 24 "${CMAKE_CURRENT_BINARY_DIR}" 0 15 1 0 4)
 set_tests_properties(apex_endurance PROPERTIES TIMEOUT 30)
+
+# Apex completion: 54 additional ping-pong LDS candidates.
+foreach(DEPTH 8 16 32)
+  foreach(WY 4 8 16)
+    foreach(SW 0 1)
+      foreach(PREC 0 1 2)
+        set(NAME apex_ping_d${DEPTH}_y${WY}_s${SW}_p${PREC})
+        add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${NAME}.spv"
+          COMMAND Vulkan::glslc --target-env=vulkan1.1 -O -DDEPTH=${DEPTH} -DWG_Y=${WY} -DSWIZZLE=${SW} -DPREC=${PREC}
+          "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_pingpong.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/${NAME}.spv"
+          DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_pingpong.comp" VERBATIM)
+        list(APPEND APEX_PING_SHADERS "${CMAKE_CURRENT_BINARY_DIR}/${NAME}.spv")
+      endforeach()
+    endforeach()
+  endforeach()
+endforeach()
+add_custom_target(apex_ping_shaders ALL DEPENDS ${APEX_PING_SHADERS})
+add_dependencies(biocompute_apex apex_ping_shaders)
+add_dependencies(biocompute_endurance apex_ping_shaders)
+add_test(NAME apex_ping_multitile COMMAND biocompute_apex fp32 37 68 100 "${CMAKE_CURRENT_BINARY_DIR}" 0 26 3 2 relu)
