@@ -74,3 +74,7 @@ Omit `--control-build` to compare the two paths in the candidate build. Repeat f
 - Tile P·V, dS·K, Pᵀ·dContext and dSᵀ·Q using shared memory. The existing causal mask and attention gradient definitions remain unchanged; softmax remains the existing stable implementation.
 - Narrow selected compute barriers to compute/transfer dependencies; eliminate per-parameter barriers for disjoint gradient-norm partial writes and independent AdamW tensors. Preserve full barriers for staging transfers and command boundaries. GPU validation of the dependency model remains required.
 - Full command graph replay, dynamic loss scaling, and background checkpoint I/O remain unimplemented. The candidate is not a production release.
+
+## Candidate scope closure
+- Persist descriptor bindings across fenced submissions, with a bounded 4096-set pool and reset at safe recording boundaries. Keep original per-recording allocation on legacy path. Report hits and allocations.
+- Full graph replay (dynamic seeds and weight swaps), adaptive loss scaling with checkpoint state, and background checkpoint I/O are deferred research, not shipped features. This is a v0.9.5 release candidate pending final CI and physical RX 5700 XT acceptance. Keep the original baseline intact. The completed control and matched runner above define the acceptance procedure.

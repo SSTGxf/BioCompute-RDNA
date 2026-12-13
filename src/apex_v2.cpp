@@ -131,7 +131,7 @@ struct Runtime {
     void init(const std::filesystem::path& dir,U device,U b,U t,U d,U heads,U layersN,U vocab,float dropout,float rate){
         shaderDir=dir;B=b;T=t;D=d;A=heads;L=layersN;V=vocab;R=B*T;H=4*D;P=B*A*T*T;drop=dropout;lr=baseLR=rate;
         req(B&&T&&D&&A&&L&&V&&D%A==0&&R<=1024&&V>=2&&drop>=0&&drop<.5&&lr>0&&lr<=.1,"Invalid native shape/config");
-        U largest=std::max({V*D,H*D,R*V,R*H,P});e.setPipelineCachePath(options.cache);e.init(device,dir,uint64_t(largest)*8,true);
+        U largest=std::max({V*D,H*D,R*V,R*H,P});e.setPipelineCachePath(options.cache);e.init(device,dir,uint64_t(largest)*8,true,0,false,0,16,options.fastPath);
         e.loadExtra(dir,132,"apex_v2_gemm.spv");e.loadExtra(dir,133,"apex_v2_ops.spv");e.loadExtra(dir,134,"apex_v2_attention.spv");e.loadExtra(dir,135,"apex_v2_vector.spv");if(options.fastPath){e.loadExtra(dir,137,"apex_v21_attention.spv");e.loadExtra(dir,138,"apex_v21_gemm64.spv");e.loadExtra(dir,141,"apex_v21_attention_value.spv");}if(options.mixed){e.loadExtra(dir,136,"apex_v2_half.spv");if(options.nativeHalf&&e.hasNativeHalf()){e.loadExtra(dir,140,"apex_v21_native_half.spv");nativeHalfActive=true;}}if(options.fusedQkv)e.loadExtra(dir,139,"apex_v21_qkv_split.spv");
         std::cout<<"native_half_active="<<nativeHalfActive<<" fused_qkv="<<options.fusedQkv<<"\n";
         if(options.budget)e.setAllocationLimit(options.budget);e.setArena(options.pooled);e.setDescriptorReuse(true);dummy=tensor(1);e.upload(dummy,Vec{0});if(options.mixed){halfA=tensor((size_t(largest)+1)/2);halfB=tensor((size_t(largest)+1)/2);}
@@ -379,6 +379,6 @@ int main(int argc,char** argv){try{
     r.e.savePipelineCache();r.saveWinners();
     const double totalSeconds=std::chrono::duration<double>(Clock::now()-start).count();
     std::cout<<"training_wall_seconds_including_validation="<<totalSeconds<<" end_to_end_tokens_per_second="<<trainedTokens/std::max(.000001,totalSeconds)<<"\n";
-    std::cout<<"profile_batch_s="<<batchSeconds<<" profile_forward_s="<<forwardSeconds<<" profile_backward_s="<<backwardSeconds<<" profile_loss_s="<<lossSeconds<<" profile_optimizer_s="<<optimizerSeconds<<" profile_checkpoint_s="<<checkpointSeconds<<" profile_validation_s="<<validationSeconds<<" profile_final_forward_s="<<finalForwardSeconds<<" profile_sync_submissions="<<r.e.submissionCount()-initialSubmissions<<" profile_sync_wall_ms="<<r.e.submissionWallMs()-initialSyncMs<<" profile_gpu_samples="<<r.e.gpuSampleCount()<<" profile_gpu_ms="<<r.e.gpuElapsedMs()<<"\n";
+    std::cout<<"profile_batch_s="<<batchSeconds<<" profile_forward_s="<<forwardSeconds<<" profile_backward_s="<<backwardSeconds<<" profile_loss_s="<<lossSeconds<<" profile_optimizer_s="<<optimizerSeconds<<" profile_checkpoint_s="<<checkpointSeconds<<" profile_validation_s="<<validationSeconds<<" profile_final_forward_s="<<finalForwardSeconds<<" profile_sync_submissions="<<r.e.submissionCount()-initialSubmissions<<" profile_sync_wall_ms="<<r.e.submissionWallMs()-initialSyncMs<<" profile_gpu_samples="<<r.e.gpuSampleCount()<<" profile_gpu_ms="<<r.e.gpuElapsedMs()<<" descriptor_hits="<<r.e.descriptorHitCount()<<" descriptor_allocations="<<r.e.descriptorAllocationCount()<<"\n";
     r.e.memoryReport();std::cout<<"PASS\n";return 0;
 }catch(const std::exception& ex){std::cerr<<ex.what()<<"\n";return 1;}}

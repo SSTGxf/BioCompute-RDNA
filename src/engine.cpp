@@ -31,7 +31,7 @@ class Engine{
     VkPhysicalDeviceMemoryProperties mem{};VkCommandPool pool{};VkCommandBuffer cmd{};
     VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
     VkDescriptorPool dp{};std::array<VkPipeline,142> pipes{};std::vector<Buf> bufs;
-    VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false;bool matrixEnabled=false;U matrixFormat=0,matrixDepth=16;bool useArena=false;std::vector<ArenaBlock> arenas;std::array<AsyncSlot,2> asyncSlots{};U asyncIndex{};
+    VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false,persistentDescriptors=false;uint64_t descriptorHits=0,descriptorAllocations=0;U descriptorCapacity=256;bool matrixEnabled=false;U matrixFormat=0,matrixDepth=16;bool useArena=false;std::vector<ArenaBlock> arenas;std::array<AsyncSlot,2> asyncSlots{};U asyncIndex{};
     uint64_t syncSubmissions=0,gpuSamples=0; double syncWallMs=0,gpuWallMs=0;bool profileGpu=false;
     U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{},allocationLimit=std::numeric_limits<VkDeviceSize>::max();std::filesystem::path cachePath;
 public:
@@ -49,7 +49,7 @@ public:
         for(auto& t:bufs){if(t.map)vkUnmapMemory(dev,t.m);if(t.b)vkDestroyBuffer(dev,t.b,nullptr);if(t.m&&!t.pooled)vkFreeMemory(dev,t.m,nullptr);}
         for(auto& block:arenas)if(block.memory)vkFreeMemory(dev,block.memory,nullptr);
         vkDestroyDevice(dev,nullptr);}if(instance)vkDestroyInstance(instance,nullptr);}
-    void init(U idx,const std::filesystem::path& dir,VkDeviceSize staging,bool tuned=false,U requestedSubgroup=0,bool enableMatrix=false,U requestedFormat=0,U requestedDepth=16){
+    void init(U idx,const std::filesystem::path& dir,VkDeviceSize staging,bool tuned=false,U requestedSubgroup=0,bool enableMatrix=false,U requestedFormat=0,U requestedDepth=16,bool retainDescriptors=false){
         VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.4.1";
         U loader=VK_API_VERSION_1_0;
         auto enumerateVersion=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(vkGetInstanceProcAddr(VK_NULL_HANDLE,"vkEnumerateInstanceVersion"));
@@ -209,7 +209,8 @@ public:
         std::array<VkDescriptorSetLayoutBinding,4> bs{};for(U i=0;i<4;++i)bs[i]={i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};dl.bindingCount=4;dl.pBindings=bs.data();ck(vkCreateDescriptorSetLayout(dev,&dl,nullptr,&dsl),"layout");
         VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,32};VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pli.setLayoutCount=1;pli.pSetLayouts=&dsl;pli.pushConstantRangeCount=1;pli.pPushConstantRanges=&range;ck(vkCreatePipelineLayout(dev,&pli,nullptr,&pl),"pipeline layout");
-        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1024};VkDescriptorPoolCreateInfo pd{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pd.maxSets=256;pd.poolSizeCount=1;pd.pPoolSizes=&ps;ck(vkCreateDescriptorPool(dev,&pd,nullptr,&dp),"descriptor pool");
+        persistentDescriptors=retainDescriptors;descriptorCapacity=retainDescriptors?4096u:256u;
+        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,descriptorCapacity*4};VkDescriptorPoolCreateInfo pd{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pd.maxSets=descriptorCapacity;pd.poolSizeCount=1;pd.pPoolSizes=&ps;ck(vkCreateDescriptorPool(dev,&pd,nullptr,&dp),"descriptor pool");
         const char* names[]={"gemm_rect.spv","pack.spv","neural.spv","gemm_half.spv","train.spv","gemm_tuned16.spv","gemm_tuned32.spv","gemm_tuned16_half.spv","gemm_tuned32_half.spv","gemm_tuned64.spv","gemm_tuned64_half.spv","stream_scalar.spv","stream_vector.spv","gemm_depth8.spv","gemm_depth8_half.spv","gemm_depth32.spv","gemm_depth32_half.spv","gemm_vector16.spv"};
         for(U i=0;i<(tuned?18u:5u);++i){
             if((i==3||i==7||i==8||i==10||i==14||i==16)&&!nativeHalf)continue;
@@ -345,6 +346,8 @@ public:
     U v2Groups(uint64_t count,U group=64)const{return U(std::min<uint64_t>({(count+group-1)/group,4096,prop.limits.maxComputeWorkGroupCount[0]}));}
     void setDescriptorReuse(bool on){reuseDescriptors=on;}
     uint64_t submissionCount()const{return syncSubmissions;}
+    uint64_t descriptorHitCount()const{return descriptorHits;}
+    uint64_t descriptorAllocationCount()const{return descriptorAllocations;}
     void setGpuProfiling(bool enabled){profileGpu=enabled&&query;}
     uint64_t gpuSampleCount()const{return gpuSamples;}
     double gpuElapsedMs()const{return gpuWallMs;}
@@ -397,7 +400,8 @@ public:
         return bufs.size()-1;
     }
     size_t floats(size_t n){return alloc(VkDeviceSize(n)*4);}
-    void begin(){descriptors.clear();ck(vkResetCommandBuffer(cmd,0),"reset command");ck(vkResetDescriptorPool(dev,dp,0),"reset descriptors");VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};ck(vkBeginCommandBuffer(cmd,&bi),"begin");if(profileGpu)startTime();}
+    void begin(){ck(vkResetCommandBuffer(cmd,0),"reset command");
+        if(!persistentDescriptors||descriptors.size()>descriptorCapacity-256){descriptors.clear();ck(vkResetDescriptorPool(dev,dp,0),"reset descriptors");}VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};ck(vkBeginCommandBuffer(cmd,&bi),"begin");if(profileGpu)startTime();}
     void barrier(VkPipelineStageFlags src=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VkPipelineStageFlags dst=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VkAccessFlags sa=VK_ACCESS_MEMORY_WRITE_BIT,VkAccessFlags da=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT){
         VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};b.srcAccessMask=sa;b.dstAccessMask=da;vkCmdPipelineBarrier(cmd,src,dst,0,1,&b,0,nullptr,0,nullptr);}
     void computeBarrier(){barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_SHADER_READ_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT);}
@@ -491,10 +495,10 @@ public:
         req(ids[2]!=ids[0]&&ids[2]!=ids[1]&&ids[2]!=ids[3],"Output alias");
         VkDescriptorSet ds{};
         auto cached=descriptors.find(ids);
-        if(reuseDescriptors&&cached!=descriptors.end())ds=cached->second;
+        if(reuseDescriptors&&cached!=descriptors.end()){ds=cached->second;++descriptorHits;}
         else{
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};ai.descriptorPool=dp;ai.descriptorSetCount=1;ai.pSetLayouts=&dsl;
-        ck(vkAllocateDescriptorSets(dev,&ai,&ds),"descriptor set");
+        ck(vkAllocateDescriptorSets(dev,&ai,&ds),"descriptor set");++descriptorAllocations;
         std::array<VkDescriptorBufferInfo,4> infos{};std::array<VkWriteDescriptorSet,4> writes{};
         for(U i=0;i<4;++i){auto& b=bufs.at(ids[i]);infos[i]={b.b,0,b.size};writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=ds;writes[i].dstBinding=i;writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[i].pBufferInfo=&infos[i];}
         vkUpdateDescriptorSets(dev,4,writes.data(),0,nullptr);if(reuseDescriptors)descriptors.emplace(ids,ds);}

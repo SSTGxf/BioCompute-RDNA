@@ -42,6 +42,8 @@ def main():
         compare(legacy,fast)
         assert abs(field(base,"validation_loss")-field(log,"validation_loss"))<1e-4
         assert field(log,"profile_sync_submissions")<field(base,"profile_sync_submissions")
+        assert field(log,"descriptor_hits")>0
+        assert field(log,"descriptor_allocations")<field(base,"descriptor_allocations")
         first,_=run("first",False,steps=1)
         resumed,_=run("resumed",True,resume=first)
         compare(fast,resumed)
