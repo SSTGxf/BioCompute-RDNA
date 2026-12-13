@@ -1,7 +1,7 @@
 #define BIOCOMPUTE_NO_MAIN
 #include "engine.cpp"
 struct Options {
-    U accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; bool pooled=true,optimized=true,recompute=false; uint64_t budget=0; std::string initial,stop;
+    U accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; bool pooled=true,optimized=true,recompute=false,autotune=false; uint64_t budget=0; std::string initial,stop;
 };
 struct Param {
     size_t w,next,g,state; U count; std::string name; size_t acc=0,accNext=0;
@@ -15,7 +15,7 @@ struct Runtime {
     std::vector<Param> params; std::vector<Layer> layers;
     size_t emb,pos,fg,fb,X,N,F,logits,losses,tokens,targets;
     size_t scores,tmp,project,ff,dx0,dx1,dy,dz,dh,dn,dr,go,dc,dq,dk,dv,dp,ddp,ds,s1,s2,dhead,dembed,norms,clip,scaled;
-    U seed=42; Options options; float baseLR=0;
+    U seed=42; Options options; float baseLR=0; std::filesystem::path shaderDir; std::map<std::array<U,4>,int> selected;
     std::mt19937 rng{42};
     size_t tensor(size_t n){return e.floats(n);}
     size_t weight(const std::string& name,U n,bool ones=false,bool zero=false){
@@ -30,7 +30,31 @@ struct Runtime {
         e.dispatch(133,{a,b,c,d},{m,n,k,mode},groups);e.barrier();
     }
     void mm(size_t a,size_t b,size_t c,U m,U n,U k,U flags=0,size_t bias=0){
-        e.v2Gemm(a,b,c,(flags&4)?bias:dummy,m,n,k,flags,options.optimized);e.barrier();
+        size_t d=(flags&4)?bias:dummy;
+        auto emit=[&](int id){
+            if(id<2)e.v2Gemm(a,b,c,d,m,n,k,flags,id==1);
+            else e.apexGemm(a,b,c,d,m,n,k,(flags&4)?2u:0u,U(id-2),0);
+        };
+        std::array<U,4> key{m,n,k,flags};
+        if(options.autotune&&selected.find(key)==selected.end()){
+            // Finish preceding dependencies before timing candidates on live input.
+            e.submit();
+            std::vector<int> ids{0,1};
+            if(!(flags&3)&&n%4==0&&k%4==0)for(U id:{0u,8u,16u,18u,26u,34u})
+                if(e.loadApex(shaderDir,id,0))ids.push_back(int(id)+2);
+            Vec reference;double best=std::numeric_limits<double>::infinity();int winner=0;
+            for(int id:ids){
+                std::vector<double> times;
+                for(int rep=0;rep<3;++rep){e.begin();e.startTime();emit(id);e.endTime();e.barrier();auto t=e.submit(true);if(rep)times.push_back(t[1]>0?t[1]:t[0]);}
+                auto data=e.download(c);bool valid=true;
+                if(id==0){reference=data;for(float x:reference)req(std::isfinite(x),"Tuning reference nonfinite");}
+                else for(size_t j=0;j<data.size();++j)if(!std::isfinite(data[j])||std::abs(data[j]-reference[j])>.002f+.001f*std::abs(reference[j])){valid=false;break;}
+                double time=median(times);if(valid&&time>0&&time<best/1.03){best=time;winner=id;}
+            }
+            selected[key]=winner;std::cout<<"runtime_tune="<<m<<"x"<<n<<"x"<<k<<" flags="<<flags<<" candidate="<<winner<<" measured_ms="<<best<<std::endl;
+            e.begin();
+        }
+        emit(options.autotune?selected.at(key):(options.optimized?1:0));e.barrier();
     }
     void norm(size_t a,size_t n,size_t out,size_t gamma,size_t beta){
         e.neural(a,a,n,R,D,1);e.barrier();op(0,n,w(gamma),out,w(beta),R,D,0,R);
@@ -50,7 +74,7 @@ struct Runtime {
     U key(U step,U layer,U kind){return seed^((step+1)*0x9e3779b9u)^((layer+1)*0x85ebca6bu)^((kind+1)*0xc2b2ae35u);}
     void att(U mode,size_t a,size_t b,size_t c){e.v2Attention(a,b,c,B,T,D,A,mode);e.barrier();}
     void init(const std::filesystem::path& dir,U device,U b,U t,U d,U heads,U layersN,U vocab,float dropout,float rate){
-        B=b;T=t;D=d;A=heads;L=layersN;V=vocab;R=B*T;H=4*D;P=B*A*T*T;drop=dropout;lr=baseLR=rate;
+        shaderDir=dir;B=b;T=t;D=d;A=heads;L=layersN;V=vocab;R=B*T;H=4*D;P=B*A*T*T;drop=dropout;lr=baseLR=rate;
         req(B&&T&&D&&A&&L&&V&&D%A==0&&R<=1024&&V>=2&&drop>=0&&drop<.5&&lr>0&&lr<=.1,"Invalid native shape/config");
         U largest=std::max({V*D,H*D,R*V,R*H,P});e.init(device,dir,uint64_t(largest)*8,true);
         e.loadExtra(dir,132,"apex_v2_gemm.spv");e.loadExtra(dir,133,"apex_v2_ops.spv");e.loadExtra(dir,134,"apex_v2_attention.spv");e.loadExtra(dir,135,"apex_v2_vector.spv");
@@ -199,7 +223,7 @@ static Options readOptions(const char* path){
     Options o;std::ifstream f(path);req(bool(f),"Options open");std::string line;std::map<std::string,bool> seen;
     while(std::getline(f,line)){if(line.empty()||line[0]=='#')continue;auto at=line.find('=');req(at!=std::string::npos,"Options syntax");auto k=line.substr(0,at),v=line.substr(at+1);req(!seen[k],"Duplicate option");seen[k]=true;
         auto u=[&](U max){return parse(v.c_str(),max);};auto fl=[&](){size_t end=0;float x=std::stof(v,&end);req(end==v.size()&&std::isfinite(x),"Invalid option number");return x;};
-        if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else throw std::runtime_error("Unknown option: "+k);
+        if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else throw std::runtime_error("Unknown option: "+k);
     }req(o.accumulation&&o.warmup<=o.schedule&&o.minLR>=0&&o.decay>=0&&o.decay<=1&&o.clip>0,"Invalid options");return o;
 }
 int main(int argc,char** argv){try{
