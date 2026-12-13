@@ -294,3 +294,13 @@ set_tests_properties(apex_transformer_resident PROPERTIES TIMEOUT 120)
 if(Python3_Interpreter_FOUND)
   add_test(NAME apex_profile_import_unit COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_apex_profile_import.py")
 endif()
+
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/apex_token.spv"
+  COMMAND Vulkan::glslc --target-env=vulkan1.1 -O "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_token.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/apex_token.spv"
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_token.comp" VERBATIM)
+add_custom_target(apex_token_shaders ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/apex_token.spv")
+add_executable(biocompute_apex_lm src/apex_lm.cpp)
+target_link_libraries(biocompute_apex_lm PRIVATE Vulkan::Vulkan)
+add_dependencies(biocompute_apex_lm engine_shaders tuned_shaders stream_shaders arch_shaders apex_back_shaders apex_token_shaders)
+add_test(NAME apex_lm_resident COMMAND biocompute_apex_lm 5 4 "${CMAKE_CURRENT_BINARY_DIR}" 0)
+set_tests_properties(apex_lm_resident PROPERTIES TIMEOUT 120)
