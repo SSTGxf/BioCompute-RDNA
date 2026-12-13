@@ -11,6 +11,7 @@
 #include <iomanip>
 #include <sstream>
 #include <limits>
+#include <map>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -26,7 +27,8 @@ class Engine{
     VkInstance instance{};VkDevice dev{};VkQueue queue{};VkPhysicalDeviceProperties prop{};
     VkPhysicalDeviceMemoryProperties mem{};VkCommandPool pool{};VkCommandBuffer cmd{};
     VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
-    VkDescriptorPool dp{};std::array<VkPipeline,18> pipes{};std::vector<Buf> bufs;
+    VkDescriptorPool dp{};std::array<VkPipeline,73> pipes{};std::vector<Buf> bufs;
+    VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false;
     U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{};
 public:
     Engine()=default;Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
@@ -34,6 +36,7 @@ public:
         if(pool)vkDestroyCommandPool(dev,pool,nullptr);
         if(dp)vkDestroyDescriptorPool(dev,dp,nullptr);
         for(auto p:pipes)if(p)vkDestroyPipeline(dev,p,nullptr);
+        if(pipelineCache)vkDestroyPipelineCache(dev,pipelineCache,nullptr);
         if(pl)vkDestroyPipelineLayout(dev,pl,nullptr);
         if(dsl)vkDestroyDescriptorSetLayout(dev,dsl,nullptr);
         if(query)vkDestroyQueryPool(dev,query,nullptr);
@@ -41,7 +44,7 @@ public:
         for(auto& t:bufs){if(t.map)vkUnmapMemory(dev,t.m);if(t.b)vkDestroyBuffer(dev,t.b,nullptr);if(t.m)vkFreeMemory(dev,t.m,nullptr);}
         vkDestroyDevice(dev,nullptr);}if(instance)vkDestroyInstance(instance,nullptr);}
     void init(U idx,const std::filesystem::path& dir,VkDeviceSize staging,bool tuned=false,U requestedSubgroup=0){
-        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.2";
+        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.3";
         U loader=VK_API_VERSION_1_0;
         auto enumerateVersion=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(vkGetInstanceProcAddr(VK_NULL_HANDLE,"vkEnumerateInstanceVersion"));
         if(enumerateVersion)ck(enumerateVersion(&loader),"instance version");
@@ -122,6 +125,7 @@ public:
 #endif
         std::cout<<"native_fp16_available="<<nativeHalf<<" device_id="<<prop.deviceID<<" api_version="<<prop.apiVersion<<" subgroup_size="<<subgroup.subgroupSize<<" max_shared_bytes="<<l.maxComputeSharedMemorySize<<" timestamp_bits="<<bits<<"\n";
         ck(vkCreateDevice(phys,&di,nullptr,&dev),"device");vkGetDeviceQueue(dev,q,0,&queue);
+        VkPipelineCacheCreateInfo pc{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};ck(vkCreatePipelineCache(dev,&pc,nullptr,&pipelineCache),"pipeline cache");
         VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};pi.queueFamilyIndex=q;pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;ck(vkCreateCommandPool(dev,&pi,nullptr,&pool),"pool");
         VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};ca.commandPool=pool;ca.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ca.commandBufferCount=1;ck(vkAllocateCommandBuffers(dev,&ca,&cmd),"command");
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};ck(vkCreateFence(dev,&fi,nullptr,&fence),"fence");
@@ -143,9 +147,38 @@ public:
             VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.layout=pl;ci.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=sm;ci.stage.pName="main";
             VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT required{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT};required.requiredSubgroupSize=requestedSubgroup;
             if(requestedSubgroup&&(i==0||i==3||(i>=5&&i<=10)||i>=13))ci.stage.pNext=&required;
-            auto r=vkCreateComputePipelines(dev,VK_NULL_HANDLE,1,&ci,nullptr,&pipes[i]);vkDestroyShaderModule(dev,sm,nullptr);ck(r,"pipeline");}
+            auto r=vkCreateComputePipelines(dev,pipelineCache,1,&ci,nullptr,&pipes[i]);vkDestroyShaderModule(dev,sm,nullptr);ck(r,"pipeline");}
         stage=alloc(staging,true);
     }
+    // Apex loads only requested candidates, leaving the existing runtime unchanged.
+    bool loadApex(const std::filesystem::path& dir,U config,U precision){
+        req(config<18&&precision<3,"Invalid Apex configuration");
+        U depth=8u<<(config/6),wy=4u<<((config/2)%3),sw=config%2;
+        U slot=18+precision*18+config;
+        if(pipes[slot])return true;
+        auto l=prop.limits;
+        if((precision==2&&!nativeHalf)||8*wy>l.maxComputeWorkGroupInvocations||wy>l.maxComputeWorkGroupSize[1]
+           ||4*(32*(depth+1)+depth*33)>l.maxComputeSharedMemorySize)return false;
+        auto name="apex_d"+std::to_string(depth)+"_y"+std::to_string(wy)+"_s"+std::to_string(sw)+"_p"+std::to_string(precision)+".spv";
+        std::ifstream f(dir/name,std::ios::binary|std::ios::ate);req(bool(f),"Missing Apex shader");
+        std::streamoff len=f.tellg();req(len>0&&len%4==0&&len<=16*1024*1024,"Invalid shader length");
+        std::vector<U> code(size_t(len)/4);f.seekg(0);req(bool(f.read(reinterpret_cast<char*>(code.data()),len)),"Shader read");req(code[0]==0x07230203u,"Shader magic");
+        VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};si.codeSize=code.size()*4;si.pCode=code.data();VkShaderModule sm{};
+        ck(vkCreateShaderModule(dev,&si,nullptr,&sm),"Apex module");
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.layout=pl;ci.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=sm;ci.stage.pName="main";
+        auto r=vkCreateComputePipelines(dev,pipelineCache,1,&ci,nullptr,&pipes[slot]);vkDestroyShaderModule(dev,sm,nullptr);
+        ck(r,"Apex pipeline");return true;
+    }
+    void apexGemm(size_t a,size_t b,size_t c,size_t bias,U m,U n,U k,U flags,U config,U precision){
+        req(config<18&&precision<3&&m&&n&&k&&flags<=7&&bool(flags&1)==bool(precision),"Invalid Apex shape/precision");
+        U align=precision?8u:4u;req(n%align==0&&k%align==0,"Apex requires aligned row strides");
+        auto bytes=[&](uint64_t elements){return elements*(precision?2u:4u);};
+        req(bufs.at(a).size>=bytes(uint64_t(m)*k)&&bufs.at(b).size>=bytes(uint64_t(k)*n)
+           &&bufs.at(c).size>=uint64_t(m)*n*4&&(!(flags&2)||bufs.at(bias).size>=uint64_t(n)*4),"Apex buffer size");
+        dispatch(18+precision*18+config,{a,b,c,bias},{m,n,k,flags},(n+31)/32,(m+31)/32);
+    }
+    void setDescriptorReuse(bool on){reuseDescriptors=on;}
     size_t alloc(VkDeviceSize size,bool host=false){
         req(size>0&&size%4==0&&(host||size<=prop.limits.maxStorageBufferRange),"Invalid buffer size");
         bufs.emplace_back();auto& b=bufs.back();b.size=size;
@@ -162,7 +195,7 @@ public:
         return bufs.size()-1;
     }
     size_t floats(size_t n){return alloc(VkDeviceSize(n)*4);}
-    void begin(){ck(vkResetCommandBuffer(cmd,0),"reset command");ck(vkResetDescriptorPool(dev,dp,0),"reset descriptors");VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};ck(vkBeginCommandBuffer(cmd,&bi),"begin");}
+    void begin(){descriptors.clear();ck(vkResetCommandBuffer(cmd,0),"reset command");ck(vkResetDescriptorPool(dev,dp,0),"reset descriptors");VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};ck(vkBeginCommandBuffer(cmd,&bi),"begin");}
     void barrier(VkPipelineStageFlags src=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VkPipelineStageFlags dst=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VkAccessFlags sa=VK_ACCESS_MEMORY_WRITE_BIT,VkAccessFlags da=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT){
         VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};b.srcAccessMask=sa;b.dstAccessMask=da;vkCmdPipelineBarrier(cmd,src,dst,0,1,&b,0,nullptr,0,nullptr);}
     void copy(size_t a,size_t b,VkDeviceSize bytes){req(a!=b&&bytes<=bufs.at(a).size&&bytes<=bufs.at(b).size,"Invalid copy");VkBufferCopy c{0,0,bytes};vkCmdCopyBuffer(cmd,bufs[a].b,bufs[b].b,1,&c);}
@@ -170,7 +203,11 @@ public:
     void startTime(){if(query){vkCmdResetQueryPool(cmd,query,0,2);vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,query,0);}}
     void endTime(){if(query)vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,query,1);}
     std::array<double,2> submit(bool timed=false){
-        ck(vkEndCommandBuffer(cmd),"end");ck(vkResetFences(dev,1,&fence),"reset fence");
+        ck(vkEndCommandBuffer(cmd),"end");return replay(timed);
+    }
+    // Caller must not reset command pool/descriptors or destroy buffers between replays.
+    std::array<double,2> replay(bool timed=false){
+        ck(vkResetFences(dev,1,&fence),"reset fence");
         VkSubmitInfo s{VK_STRUCTURE_TYPE_SUBMIT_INFO};s.commandBufferCount=1;s.pCommandBuffers=&cmd;
         auto start=std::chrono::steady_clock::now();ck(vkQueueSubmit(queue,1,&s,fence),"submit");ck(vkWaitForFences(dev,1,&fence,VK_TRUE,UINT64_MAX),"wait");
         double wall=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count(),gpu=-1;
@@ -190,11 +227,16 @@ public:
     void dispatch(U kernel,std::array<size_t,4> ids,P p,U x,U y=1){
         req(kernel<pipes.size()&&pipes[kernel]&&x&&y&&x<=prop.limits.maxComputeWorkGroupCount[0]&&y<=prop.limits.maxComputeWorkGroupCount[1],"Dispatch limit");
         req(ids[2]!=ids[0]&&ids[2]!=ids[1]&&ids[2]!=ids[3],"Output alias");
+        VkDescriptorSet ds{};
+        auto cached=descriptors.find(ids);
+        if(reuseDescriptors&&cached!=descriptors.end())ds=cached->second;
+        else{
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};ai.descriptorPool=dp;ai.descriptorSetCount=1;ai.pSetLayouts=&dsl;
-        VkDescriptorSet ds{};ck(vkAllocateDescriptorSets(dev,&ai,&ds),"descriptor set");
+        ck(vkAllocateDescriptorSets(dev,&ai,&ds),"descriptor set");
         std::array<VkDescriptorBufferInfo,4> infos{};std::array<VkWriteDescriptorSet,4> writes{};
         for(U i=0;i<4;++i){auto& b=bufs.at(ids[i]);infos[i]={b.b,0,b.size};writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=ds;writes[i].dstBinding=i;writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[i].pBufferInfo=&infos[i];}
-        vkUpdateDescriptorSets(dev,4,writes.data(),0,nullptr);vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipes[kernel]);vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pl,0,1,&ds,0,nullptr);vkCmdPushConstants(cmd,pl,VK_SHADER_STAGE_COMPUTE_BIT,0,16,&p);vkCmdDispatch(cmd,x,y,1);
+        vkUpdateDescriptorSets(dev,4,writes.data(),0,nullptr);if(reuseDescriptors)descriptors.emplace(ids,ds);}
+        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipes[kernel]);vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pl,0,1,&ds,0,nullptr);vkCmdPushConstants(cmd,pl,VK_SHADER_STAGE_COMPUTE_BIT,0,16,&p);vkCmdDispatch(cmd,x,y,1);
     }
     void gemm(size_t a,size_t b,size_t c,size_t bias,U m,U n,U k,U flags,bool native=false,U variant=0){
         req(!native||(nativeHalf&&(flags&1)),"Native FP16 unavailable");
