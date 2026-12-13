@@ -22,6 +22,7 @@ static void ck(VkResult r,const char* s){if(r!=VK_SUCCESS)throw std::runtime_err
 static void req(bool b,const char* s){if(!b)throw std::runtime_error(s);}
 struct Buf{VkBuffer b{};VkDeviceMemory m{};VkDeviceSize size{};void* map{};U memoryType{};bool pooled{};};
 struct ArenaBlock{VkDeviceMemory memory{};VkDeviceSize size{},used{};U type{};};
+struct AsyncSlot{VkCommandBuffer command{};VkFence fence{};size_t staging{};bool pending{};};
 struct P{U m,n,k,flags;};
 static_assert(sizeof(P)==16);
 class Engine{
@@ -29,7 +30,7 @@ class Engine{
     VkPhysicalDeviceMemoryProperties mem{};VkCommandPool pool{};VkCommandBuffer cmd{};
     VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
     VkDescriptorPool dp{};std::array<VkPipeline,136> pipes{};std::vector<Buf> bufs;
-    VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false;bool matrixEnabled=false;bool useArena=false;std::vector<ArenaBlock> arenas;
+    VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false;bool matrixEnabled=false;bool useArena=false;std::vector<ArenaBlock> arenas;std::array<AsyncSlot,2> asyncSlots{};U asyncIndex{};
     U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{};
 public:
     Engine()=default;Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
@@ -42,6 +43,7 @@ public:
         if(dsl)vkDestroyDescriptorSetLayout(dev,dsl,nullptr);
         if(query)vkDestroyQueryPool(dev,query,nullptr);
         if(fence)vkDestroyFence(dev,fence,nullptr);
+        for(auto& slot:asyncSlots)if(slot.fence)vkDestroyFence(dev,slot.fence,nullptr);
         for(auto& t:bufs){if(t.map)vkUnmapMemory(dev,t.m);if(t.b)vkDestroyBuffer(dev,t.b,nullptr);if(t.m&&!t.pooled)vkFreeMemory(dev,t.m,nullptr);}
         for(auto& block:arenas)if(block.memory)vkFreeMemory(dev,block.memory,nullptr);
         vkDestroyDevice(dev,nullptr);}if(instance)vkDestroyInstance(instance,nullptr);}
@@ -321,6 +323,42 @@ public:
         if(timed&&query){uint64_t ts[2]{};ck(vkGetQueryPoolResults(dev,query,0,2,sizeof(ts),ts,8,VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT),"query result");
             uint64_t d=ts[1]-ts[0];if(bits<64)d&=(uint64_t(1)<<bits)-1;gpu=double(d)*prop.limits.timestampPeriod/1e6;}
         return {wall,gpu};
+    }
+    // Host-nonblocking uploads on the existing queue; explicit bounded staging ring.
+    // Queue ordering and transfer barriers protect later compute. No dedicated DMA
+    // overlap claim; one host thread owns the Engine and queue.
+    void waitUploads(){
+        for(auto& slot:asyncSlots)if(slot.pending){ck(vkWaitForFences(dev,1,&slot.fence,VK_TRUE,UINT64_MAX),"async upload wait");slot.pending=false;}
+    }
+    void uploadAsync(size_t id,const Vec& data){
+        VkDeviceSize bytes=data.size()*4;
+        req(bytes&&bytes==bufs.at(id).size&&bytes<=bufs.at(stage).size&&!bufs.at(id).map,"Async upload mismatch");
+        auto& slot=asyncSlots[asyncIndex++%asyncSlots.size()];
+        if(slot.pending){ck(vkWaitForFences(dev,1,&slot.fence,VK_TRUE,UINT64_MAX),"async slot wait");slot.pending=false;}
+        if(!slot.command){
+            slot.staging=alloc(bufs.at(stage).size,true);
+            VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+            ca.commandPool=pool;ca.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ca.commandBufferCount=1;
+            ck(vkAllocateCommandBuffers(dev,&ca,&slot.command),"async command");
+            VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};ck(vkCreateFence(dev,&fi,nullptr,&slot.fence),"async fence");
+        }
+        std::memcpy(bufs.at(slot.staging).map,data.data(),size_t(bytes));
+        ck(vkResetCommandBuffer(slot.command,0),"async reset");
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        ck(vkBeginCommandBuffer(slot.command,&bi),"async begin");
+        VkMemoryBarrier pre{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        pre.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT|VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
+        pre.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(slot.command,VK_PIPELINE_STAGE_HOST_BIT|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&pre,0,nullptr,0,nullptr);
+        VkBufferCopy region{0,0,bytes};
+        vkCmdCopyBuffer(slot.command,bufs.at(slot.staging).b,bufs.at(id).b,1,&region);
+        VkMemoryBarrier post{VK_STRUCTURE_TYPE_MEMORY_BARRIER};post.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+        post.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
+        vkCmdPipelineBarrier(slot.command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,1,&post,0,nullptr,0,nullptr);
+        ck(vkEndCommandBuffer(slot.command),"async end");
+        ck(vkResetFences(dev,1,&slot.fence),"async fence reset");
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};si.commandBufferCount=1;si.pCommandBuffers=&slot.command;
+        ck(vkQueueSubmit(queue,1,&si,slot.fence),"async submit");slot.pending=true;
     }
     void upload(size_t id,const Vec& data){
         VkDeviceSize bytes=data.size()*4;req(bytes<=bufs[stage].size&&bytes==bufs.at(id).size,"Upload mismatch");
