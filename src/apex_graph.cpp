@@ -12,7 +12,7 @@ int main(int argc,char** argv){try{
     for(auto* a:{&w,&v})for(auto& z:*a)z/=std::sqrt(float(n));
     auto ix=e.floats(count),iw=e.floats(weights),iv=e.floats(weights),ib=e.floats(n);
     auto t0=e.floats(count),t1=e.floats(count),t2=e.floats(count),t3=e.floats(count),out=e.floats(count);
-    e.upload(ix,x);e.upload(iw,w);e.upload(iv,v);e.upload(ib,bias);
+    e.uploadAsync(ix,x);e.uploadAsync(iw,w);e.uploadAsync(iv,v);e.uploadAsync(ib,bias);
     auto r0=cpuGemm(x,w,bias,m,n,n,2),r1=cpuNeural(r0,r0,m,n,2);
     auto r2=cpuGemm(r1,v,bias,m,n,n,2),r3=cpuNeural(r2,x,m,n,3),ref=cpuNeural(r3,r3,m,n,1);
     bool apex=n%4==0&&e.loadApex(argv[3],8,0);
