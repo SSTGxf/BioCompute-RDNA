@@ -25,7 +25,7 @@ def main():
         if i%5==0:
             n=rng.randint(1,97)|1;k=rng.randint(1,97)|1;choice="auto"
         else:
-            n=rng.randint(1,12)*align;k=rng.randint(1,12)*align;choice=(i//4)%18
+            n=rng.randint(1,12)*align;k=rng.randint(1,12)*align;choice=(i//4)%36
         ep=("plain","bias","relu")[i%3]
         r=run([exe,mode,m,n,k,build,a.device,choice,3,1,ep,rng.randrange(2**32)],120)
         r.update(case=i,shape=[m,n,k],precision=mode,config=choice,epilogue=ep)
