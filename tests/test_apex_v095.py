@@ -111,6 +111,12 @@ def main():
         compare(scaled,scale_resumed)
         assert scaled.read_bytes()[-16:]==scale_resumed.read_bytes()[-16:]
         assert "loss_scale_restored=" in scale_log
+        # Exercise the growth boundary using a valid synthetic precision trailer.
+        growth_input=root/"growth-input.bin";raw=bytearray((root/"scaled.bin.step1").read_bytes())
+        struct.pack_into("<I",raw,len(raw)-8,127);growth_input.write_bytes(raw)
+        if struct.unpack_from("<I",raw,len(raw)-4)[0]==1:
+            growth,growth_log=run("growth",True,steps=2,resume=growth_input,extra=scale_opts)
+            assert "loss_scale_grow=" in growth_log or "loss_scale_retry=" in growth_log or "precision_fallback=fp32" in growth_log
     print("Apex v0.9.5 and v0.9.6 fast path PASS")
 
 if __name__=="__main__":main()

@@ -4,15 +4,15 @@
 
 Independent Vulkan compute and language-model training research, focused on the AMD Radeon RX 5700 XT (Navi 10 / RDNA 1). BioCompute combines a native transformer training runtime, a Windows desktop control center and reproducible GPU compute benchmarks. Its first model target is Sinclair from BioLLM.
 
-**Branch status: v0.9.6 feature candidate; automated and physical release validation required.** See [V2.2 notes](docs/BIOCOMPUTE-V096.md). The RDNA4 profile remains on its existing V2.1 path. See [RDNA4 support](docs/BIOCOMPUTE-V0951-RDNA4.md). The optimized path is opt-in (`fast_path=1`); see [v0.9.5 engineering notes](docs/BIOCOMPUTE-V095-DEV.md) for current implementation and remaining gates. The historical v0.9.4.1 baseline is retained below. **Baseline release status: developer preview.** Small-model numerical validation and integration tests have passed on software Vulkan; v0.9.4 also has collaborator-reported physical RX 5700 XT regression and GEMM results. The operator-reported v0.9.4.1 full Sinclair 1,000-step RX 5700 XT run passed at about 977 tokens/s; matched v0.9.5 and v0.9.5.1 hardware testing remains outstanding. RX 9070 XT development has resumed on this candidate; physical validation is pending.
+**Branch status: v0.9.6 feature candidate; automated and physical release validation required.** See [V2.2 notes](docs/BIOCOMPUTE-V096.md). The RDNA4 profile remains on its existing V2.1 path. See [RDNA4 support](docs/BIOCOMPUTE-V0951-RDNA4.md). The optimized path is opt-in (`fast_path=1`); see [v0.9.5 engineering notes](docs/BIOCOMPUTE-V095-DEV.md) for current implementation and remaining gates. The historical v0.9.4.1 baseline is retained below. **Baseline release status: developer preview.** Small-model numerical validation and integration tests have passed on software Vulkan; v0.9.4 also has collaborator-reported physical RX 5700 XT regression and GEMM results. The operator-reported v0.9.4.1 full Sinclair 1,000-step RX 5700 XT run passed at about 977 tokens/s; v0.9.5 and initial v0.9.6 have operator-reported physical tests. Initial v0.9.6 stock-power 100-step result: 92/92 tests, 5907.16 end-to-end tokens/s, loss 7.00731. The final deep V2.2 candidate and RX 9070 XT profile still require physical validation. Only stock-clock/stock-power evidence counts toward release targets.
 
-[Download Windows Control Center](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715169/artifacts/16670969199) · [Installation guide](docs/BIOCOMPUTE-V0941.md) · [Apex Tech V2](docs/APEX-TECH-V2.md) · [Validated CI run](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715147)
+[Windows Control Center builds](https://github.com/SSTGxf/BioCompute-RDNA/actions/workflows/control-center.yml) · [Installation guide](docs/BIOCOMPUTE-V0941.md) · [Apex Tech V2](docs/APEX-TECH-V2.md) · [Validated CI run](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715147)
 
 ## Download and run
 
 ### Windows Control Center
 
-The [v0.9.4.1 Windows Actions artifact](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715169) contains the unsigned **BioCompute-Control-Center.exe** in a ZIP archive. Sign in with repository access, scroll to **Artifacts**, download **BioCompute-Control-Center-v0.9.4.1**, and extract it.
+The [Windows Actions workflow](https://github.com/SSTGxf/BioCompute-RDNA/actions/workflows/control-center.yml) builds the unsigned **BioCompute-Control-Center.exe**. Sign in with repository access, select the successful run for your exact main commit, scroll to **Artifacts**, download **BioCompute-Control-Center-v0.9.6-candidate**, and extract it.
 
 **The artifact contains the UI only**, not the native compute executables or SPIR-V shaders. To assemble the complete local package, install a current Vulkan SDK with glslc, GPU driver, CMake 3.24+, Visual Studio C++17 build tools and Python 3.12. From a Visual Studio developer PowerShell in the repository root:
 
@@ -24,7 +24,7 @@ git pull origin main
 
 In Control Center, open Settings and select the absolute path of the `package` folder as the build/shader directory. Refresh Hardware inventory, choose the correct Vulkan adapter index, save settings and run the small native smoke test. The EXE is not a driver installer. Physical Windows UI and GPU operation still require testing.
 
-The Actions artifact is temporary (currently scheduled to expire March 13, 2027), not a permanent GitHub Release download.
+Actions artifacts are temporary, not permanent GitHub Release downloads.
 
 ### Build the native engine
 
@@ -48,7 +48,7 @@ For single-configuration Linux builds use the executables directly under `build/
 | Component | Version / status |
 |---|---|
 | BioCompute | **v0.9.6** — development candidate |
-| Apex Tech | **V2** — experimental native compute technology |
+| Apex Tech | **V2.2** — experimental native compute technology |
 | Control Center | **V1** — Windows UI packaged in CI |
 | Native Runtime API | **V1** — Python process/CLI interface |
 | Radeon RX 5700 XT | Primary physical research target |
@@ -60,9 +60,9 @@ For single-configuration Linux builds use the executables directly under `build/
 | Compute | FP32 rectangular and direct-transpose GEMM, aligned vector kernels, legacy Apex candidates, separate packed/native FP16 benchmarks |
 | Native training | Configurable multilayer/multihead causal transformer, affine normalization, GELU, dropout, tied embeddings, GPU gradients and AdamW |
 | Workflow | Sinclair YAML and BPE import, token corpus training, gradient accumulation, warmup/cosine schedule, held-out loss, periodic checkpoints and safe stop |
-| Memory | Device-local pooling, scratch reuse, optional activation recomputation, explicit engine allocation limit |
-| Optimization | Opt-in first-use shape tuning against scalar FP32; in-process winner map; persistent Vulkan pipeline compilation cache |
-| Precision | Default FP32; experimental binary16 input packing with FP32 FMA and nonfinite fallback before optimizer update |
+| Memory | Device-local pooling, adjacent activation aliasing, scratch reuse, optional recomputation, bounded cached checkpoint staging and explicit allocation limit |
+| Optimization | Opt-in first-use shape tuning against scalar FP32, split-K and double-LDS candidates; persistent winner cache; FP32 forward/backward graph replay |
+| Precision | Default FP32; experimental binary16 input packing, adaptive loss scaling and nonfinite fallback before optimizer update |
 | Inference | Native greedy token generation from native checkpoints |
 | Desktop | Settings persistence, real runtime controls, training and benchmark launch, reported loss chart and logs |
 | Diagnostics | Vulkan adapter inventory, optional driver heap budgets, measured tokens/sec and optional matched LibreHardwareMonitor WMI telemetry |
@@ -75,6 +75,7 @@ These are documented development milestones, not a claim that each version has a
 
 | BioCompute version | Major changes |
 |---|---|
+| **v0.9.6 candidate** | Deep V2.2 attention/gradient fusion, forward/backward graph replay, split-K/ping-pong tuning, cached checkpoint streaming, adaptive precision and kernel diagnostics. [Notes](docs/BIOCOMPUTE-V096.md) |
 | **v0.9.5.1 candidate** | RX 9070 XT profile, expanded tuning, opt-in cooperative matrix training and capability diagnostics. [Notes](docs/BIOCOMPUTE-V0951-RDNA4.md) |
 | **v0.9.5 candidate** | Apex Tech V2.1 execution, tiled attention, fused optimizer, transfer and descriptor improvements. [Notes](docs/BIOCOMPUTE-V095-DEV.md) |
 | **v0.9.4.1** | Native integration, Control Center V1, Runtime API V1, scheduling, gradient accumulation, activation recomputation, checkpoint migration, greedy generation, runtime tuning and experimental mixed precision. [Notes](docs/BIOCOMPUTE-V0941.md) |

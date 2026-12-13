@@ -1,4 +1,4 @@
-"""Matched native training evidence for v0.9.5; requires local Vulkan hardware/builds."""
+"""Matched native training evidence for v0.9.5 and v0.9.6; requires local Vulkan hardware/builds."""
 import argparse
 import hashlib
 import json
@@ -35,7 +35,9 @@ def main():
     p.add_argument("--validation-delta",type=float,default=.05)
     p.add_argument("--initial",default="")
     p.add_argument("--repeats",type=int,default=1)
-    p.add_argument("--v22-experiment",choices=("backward","checkpoint","both","deep","graph","full"),help="Compare V2.2 switches against V2.1 fast path, using the same build and precision")
+    p.add_argument("--v22-experiment",choices=("backward","checkpoint","both","deep","graph","full","tuned"),help="Compare V2.2 switches against V2.1 fast path, using the same build and precision")
+    p.add_argument("--v22-control",choices=("v21","initial"),default="v21",help="Initial = previously tested V2.2 backward fusion and async checkpoint; no deep/graph")
+    p.add_argument("--min-runtime-tps",type=float,default=None,help="Optional candidate end-to-end target; requires operator-attested stock FP32 test")
     p.add_argument("--stock-attested",action="store_true",help="Operator attests factory clocks and power limit; not independently verified")
     p.add_argument("--matrix-experiment",action="store_true",help="Compare packed FP32 accumulation with experimental cooperative matrices; not a matched arithmetic benchmark")
     a=p.parse_args()
@@ -47,12 +49,16 @@ def main():
     if cfg.dynamic_scale:p.error('Adaptive precision requires a separate experiment; not a matched FP32 performance comparison')
     if a.v22_experiment:
         if a.control_build or a.matrix_experiment or cfg.rdna4 or cfg.matrix:p.error('V2.2 experiment requires same build and non-RDNA4 profile')
-        cfg.fast_path=True;cfg.v22=a.v22_experiment!='checkpoint';cfg.async_checkpoint=a.v22_experiment in ('checkpoint','both','full');cfg.deep_v22=a.v22_experiment in ('deep','graph','full');cfg.graph_replay=a.v22_experiment in ('graph','full')
+        cfg.fast_path=True;cfg.v22=a.v22_experiment!='checkpoint';cfg.async_checkpoint=a.v22_experiment in ('checkpoint','both','full','tuned');cfg.deep_v22=a.v22_experiment in ('deep','graph','full','tuned');cfg.graph_replay=a.v22_experiment in ('graph','full')
+        if cfg.graph_replay:cfg.autotune=False
+        if a.v22_experiment=='tuned':cfg.autotune=True
+    if a.v22_control!="v21" and not a.v22_experiment:p.error("V2.2 control requires V2.2 experiment")
+    if a.min_runtime_tps is not None and (not a.stock_attested or not a.v22_experiment or cfg.mixed or not math.isfinite(a.min_runtime_tps) or a.min_runtime_tps<=0):p.error("Performance gate requires a positive target and stock-attested V2.2 FP32 experiment")
     cfg.validate()
     if cfg.matrix!=a.matrix_experiment or (a.matrix_experiment and a.control_build):p.error("Matrix experiment requires matrix settings, explicit flag and same-build control")
     out=a.out.resolve();out.mkdir(parents=True,exist_ok=False)
     evidence={"settings":asdict(cfg),"train_sha256":sha(a.train),"val_sha256":sha(a.val),
-              "initial_sha256":sha(a.initial) if a.initial else None,"stock_attested":a.stock_attested,"v22_experiment":a.v22_experiment,"runs":[]}
+              "initial_sha256":sha(a.initial) if a.initial else None,"stock_attested":a.stock_attested,"v22_experiment":a.v22_experiment,"v22_control":a.v22_control,"min_runtime_tps":a.min_runtime_tps,"runs":[]}
     report=out/"comparison.json"
     def save():report.write_text(json.dumps(evidence,indent=2),encoding="utf-8")
     def run(label,build,fast,old=False):
@@ -61,6 +67,8 @@ def main():
         s.async_checkpoint=cfg.async_checkpoint and fast
         s.deep_v22=cfg.deep_v22 and fast
         s.graph_replay=cfg.graph_replay and fast
+        if not fast and a.v22_control=='initial':s.v22=True;s.async_checkpoint=True
+        if not fast and a.v22_experiment=='tuned':s.autotune=False
         s.fused_qkv=cfg.fused_qkv and s.fast_path
         s.rdna4=cfg.rdna4 and fast
         s.matrix=cfg.matrix and fast
@@ -79,7 +87,7 @@ def main():
             result=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT)
         wall=time.perf_counter()-start
         log=(out/(label+".log")).read_text(encoding="utf-8",errors="replace")
-        record={"label":label,"build":str(build.resolve()),"fast_path":s.fast_path,"candidate":fast,"v22":s.v22,"async_checkpoint":s.async_checkpoint,"deep_v22":s.deep_v22,"graph_replay":s.graph_replay,"process_wall_s":wall,"return_code":result.returncode}
+        record={"label":label,"build":str(build.resolve()),"fast_path":s.fast_path,"candidate":fast,"v22":s.v22,"async_checkpoint":s.async_checkpoint,"deep_v22":s.deep_v22,"graph_replay":s.graph_replay,"autotune":s.autotune,"process_wall_s":wall,"return_code":result.returncode}
         evidence["runs"].append(record);save()
         if result.returncode or not re.search(r"^PASS\s*$",log,re.M):raise RuntimeError(label+" failed; see log")
         with checkpoint.open("rb") as f:header=f.read(56)
@@ -100,6 +108,7 @@ def main():
         if i%2:c=run(*candidate);b=run(*control)
         else:b=run(*control);c=run(*candidate)
         pairs.append({"speedup":c["process_tokens_per_s"]/b["process_tokens_per_s"],
+                      "runtime_speedup":(c["end_to_end_tokens_per_second"]/b["end_to_end_tokens_per_second"] if c["end_to_end_tokens_per_second"] and b["end_to_end_tokens_per_second"] else None),
                       "validation_delta":c["validation_loss"]-b["validation_loss"],
                       "precision_matched":not(b["precision_fallback"] or c["precision_fallback"]) and (not cfg.native_half or b["native_half_active"]==c["native_half_active"]==1)})
     evidence["pairs"]=pairs
@@ -107,11 +116,14 @@ def main():
     evidence["validation_gate"]=all(abs(x["validation_delta"])<=a.validation_delta and x["precision_matched"] for x in pairs)
     if a.v22_experiment:
         evidence["validation_gate"] &= all((not r["v22"] or (r["qkv_backward_calls"] or 0)>0) and (not r["async_checkpoint"] or (r["async_snapshots"] or 0)>0) for r in evidence["runs"] if r["candidate"])
+    if a.v22_experiment:
+        evidence["validation_gate"] &= all((not r["deep_v22"] or (r["small_uploads"] or 0)>0) and (not r["graph_replay"] or ((r["graph_records"] or 0)>0 and (a.steps<3 or (r["graph_replays"] or 0)>0))) for r in evidence["runs"] if r["candidate"])
+    evidence["performance_gate"]=None if a.min_runtime_tps is None else all((r["end_to_end_tokens_per_second"] or 0)>=a.min_runtime_tps for r in evidence["runs"] if r["candidate"])
     if a.matrix_experiment:
         evidence["validation_gate"] &= all(r["matrix_active"]==1 and (r["matrix_calls"] or 0)>0 for r in evidence["runs"] if r["fast_path"])
     evidence["note"]="Process wall time includes setup, checkpointing and final validation. Old runtime's internal timer excludes final validation/checkpoint. Results are not independently verified hardware evidence."
     save();print(json.dumps(pairs,indent=2))
     print("Evidence:",report)
-    return 0 if evidence["validation_gate"] else 2
+    return 0 if evidence["validation_gate"] and evidence["performance_gate"] is not False else 2
 
 if __name__=="__main__":raise SystemExit(main())
