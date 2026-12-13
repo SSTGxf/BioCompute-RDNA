@@ -60,7 +60,7 @@ def main():
     p.add_argument("--out",type=pathlib.Path,required=True)
     a=p.parse_args()
     if a.out.exists() or not (a.csv or a.isa) or bool(a.csv)!=bool(a.map):p.error("Provide evidence and explicit mapping for CSV")
-    report={"version":"0.9.3","gpu_attested":a.gpu,"driver_attested":a.driver,
+    report={"version":"0.9.3.1","gpu_attested":a.gpu,"driver_attested":a.driver,
             "tool_version_attested":a.tool_version,"shader_sha256":sha256(a.shader),
             "shader":a.shader.name,"metrics":{}}
     if a.csv:
