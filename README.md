@@ -1,4 +1,4 @@
-# BioCompute-RDNA v0.9.1
+# BioCompute-RDNA v0.9.2
 
 Private Vulkan AI compute research for AMD RDNA 1, initially targeting the RX 5700 XT and comparing against the Tesla T4. The integration bridge lives here; BioLLM and Yamanaka repositories remain unchanged.
 
@@ -200,3 +200,16 @@ engineering-only test. Missing telemetry is not a successful physical
 validation. The optional tools/benchmark_biogpt.py benchmarks
 synthetic tokens using a local BioGPT checkout; it does not modify
 BioLLM. No automatic overclock or T4 superiority claim.
+
+
+## v0.9.2 RDNA 1 + RDNA 4 architecture tuning
+
+See [RX 5700 XT / RX 9070 XT architecture and validation protocol](docs/RDNA4-V092.md).
+The new release recognizes the 9070 XT as a target, negotiates core Vulkan
+1.2/1.3 FP16 and subgroup features with extension fallback, reports matrix
+capabilities if available, and retains all previous kernels. Three new
+candidates explore K depth 8/32 and aligned FP32 vector loads.
+The architecture tuner saves driver/device/shader-bound recommendations
+after separate discovery and confirmation runs; it does not automatically
+change production dispatch. The RX 9070 XT is not physically validated.
+Cooperative matrix acceleration is discovery-only, not enabled.
