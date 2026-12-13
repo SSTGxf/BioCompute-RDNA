@@ -476,7 +476,7 @@ public:
         begin();barrier(VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_HOST_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
         VkBufferCopy ca{0,0,na},cb{na,0,nb};vkCmdCopyBuffer(cmd,bufs[stage].b,bufs[a].b,1,&ca);vkCmdCopyBuffer(cmd,bufs[stage].b,bufs[b].b,1,&cb);barrier();submit();
     }
-    void downloadSequence(const std::vector<size_t>& ids,const std::function<void(const float*,size_t)>& consume){
+    void downloadSequenceBytes(const std::vector<size_t>& ids,const std::function<void(const void*,size_t)>& consume){
         size_t first=0;while(first<ids.size()){
             size_t end=first;VkDeviceSize total=0,capacity=bufs.at(stage).size;
             while(end<ids.size()&&bufs.at(ids[end]).size<=capacity-total){total+=bufs.at(ids[end]).size;++end;}
@@ -484,9 +484,12 @@ public:
             begin();barrier();VkDeviceSize offset=0;
             for(size_t i=first;i<end;++i){auto& b=bufs.at(ids[i]);VkBufferCopy region{0,offset,b.size};vkCmdCopyBuffer(cmd,b.b,bufs[stage].b,1,&region);offset+=b.size;}
             barrier(VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT);submit();
-            offset=0;for(size_t i=first;i<end;++i){auto bytes=bufs.at(ids[i]).size;Vec v(size_t(bytes/4));std::memcpy(v.data(),static_cast<const char*>(bufs[stage].map)+offset,size_t(bytes));consume(v.data(),v.size());offset+=bytes;}
+            offset=0;for(size_t i=first;i<end;++i){auto bytes=bufs.at(ids[i]).size;consume(static_cast<const char*>(bufs[stage].map)+offset,size_t(bytes));offset+=bytes;}
             first=end;
         }
+    }
+    void downloadSequence(const std::vector<size_t>& ids,const std::function<void(const float*,size_t)>& consume){
+        downloadSequenceBytes(ids,[&](const void* bytes,size_t n){Vec v(n/4);std::memcpy(v.data(),bytes,n);consume(v.data(),v.size());});
     }
     Vec download(size_t id){
         auto bytes=bufs.at(id).size;req(bytes<=bufs[stage].size,"Readback too large");begin();barrier();copy(id,stage,bytes);

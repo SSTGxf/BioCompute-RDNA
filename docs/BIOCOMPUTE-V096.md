@@ -14,3 +14,12 @@ Target 10000 tokens/s sustained at stock, stretch 15000; not measured. Stop test
 
 ## Deferred
 Full reusable command graph replay, adaptive loss scaling with recoverable state, fused attention softmax, fine-grained kernel profiling, deeper activation lifetime reuse, GPU/DMA overlap. Do not claim those features are implemented. Keep candidate flags off by default until validated. Compare against v0.9.5 fast path at factory settings, same corpus/schedule/batch/precision and checkpoint cadence; check full logs, held-out loss, checkpoint recovery, temperatures, energy per token and 1000/10000 step durability. Test new switches individually, then together.
+
+## Matched V2.1 vs V2.2 experiment on main
+Build main in Release mode. Start with factory settings and a 100-step smoke test, then 1000 steps only if safe. Use the original settings and corpus. Example:
+
+```powershell
+python tools/compare_v095.py --settings sinclair-settings.json --train train.u32 --val val.u32 --build build --steps 100 --v22-experiment both --stock-attested --out evidence-v096-100
+```
+
+Use `backward`, `checkpoint`, and `both` for separate ablations, with unique output folders. Both arms keep V2.1 fast path enabled and preserve precision, forward QKV setting and optimizer configuration. The stock flag is an operator attestation, not telemetry. The async path now copies mapped readback bytes straight into the host snapshot rather than allocating and copying a temporary vector for each tensor. The final file format and worker finite scan are unchanged.

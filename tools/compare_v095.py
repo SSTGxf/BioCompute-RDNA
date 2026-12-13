@@ -35,6 +35,8 @@ def main():
     p.add_argument("--validation-delta",type=float,default=.05)
     p.add_argument("--initial",default="")
     p.add_argument("--repeats",type=int,default=1)
+    p.add_argument("--v22-experiment",choices=("backward","checkpoint","both"),help="Compare V2.2 switches against V2.1 fast path, using the same build and precision")
+    p.add_argument("--stock-attested",action="store_true",help="Operator attests factory clocks and power limit; not independently verified")
     p.add_argument("--matrix-experiment",action="store_true",help="Compare packed FP32 accumulation with experimental cooperative matrices; not a matched arithmetic benchmark")
     a=p.parse_args()
     if not 1<=a.repeats<=10 or not 1<=a.steps<=100000 or not math.isfinite(a.validation_delta) or a.validation_delta<0:
@@ -42,18 +44,21 @@ def main():
     cfg=Settings(**json.loads(a.settings.read_text(encoding="utf-8")))
     cfg.steps=a.steps
     cfg.profile_gpu=False
+    if a.v22_experiment:
+        if a.control_build or a.matrix_experiment or cfg.rdna4 or cfg.matrix:p.error('V2.2 experiment requires same build and non-RDNA4 profile')
+        cfg.fast_path=True;cfg.v22=a.v22_experiment in ('backward','both');cfg.async_checkpoint=a.v22_experiment in ('checkpoint','both')
     cfg.validate()
     if cfg.matrix!=a.matrix_experiment or (a.matrix_experiment and a.control_build):p.error("Matrix experiment requires matrix settings, explicit flag and same-build control")
     out=a.out.resolve();out.mkdir(parents=True,exist_ok=False)
     evidence={"settings":asdict(cfg),"train_sha256":sha(a.train),"val_sha256":sha(a.val),
-              "initial_sha256":sha(a.initial) if a.initial else None,"runs":[]}
+              "initial_sha256":sha(a.initial) if a.initial else None,"stock_attested":a.stock_attested,"v22_experiment":a.v22_experiment,"runs":[]}
     report=out/"comparison.json"
     def save():report.write_text(json.dumps(evidence,indent=2),encoding="utf-8")
     def run(label,build,fast,old=False):
-        s=Settings(**asdict(cfg));s.build=str(build.resolve());s.fast_path=fast
+        s=Settings(**asdict(cfg));s.build=str(build.resolve());s.fast_path=fast or bool(a.v22_experiment)
         s.v22=cfg.v22 and fast
         s.async_checkpoint=cfg.async_checkpoint and fast
-        s.fused_qkv=cfg.fused_qkv and fast
+        s.fused_qkv=cfg.fused_qkv and s.fast_path
         s.rdna4=cfg.rdna4 and fast
         s.matrix=cfg.matrix and fast
         if cfg.matrix and not a.matrix_experiment:raise ValueError("Matrix arithmetic requires explicit experiment flag")
@@ -71,7 +76,7 @@ def main():
             result=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT)
         wall=time.perf_counter()-start
         log=(out/(label+".log")).read_text(encoding="utf-8",errors="replace")
-        record={"label":label,"build":str(build.resolve()),"fast_path":fast,"process_wall_s":wall,"return_code":result.returncode}
+        record={"label":label,"build":str(build.resolve()),"fast_path":s.fast_path,"candidate":fast,"v22":s.v22,"async_checkpoint":s.async_checkpoint,"process_wall_s":wall,"return_code":result.returncode}
         evidence["runs"].append(record);save()
         if result.returncode or not re.search(r"^PASS\s*$",log,re.M):raise RuntimeError(label+" failed; see log")
         with checkpoint.open("rb") as f:header=f.read(56)
@@ -82,7 +87,7 @@ def main():
                       training_wall_s=field(log,"training_wall_seconds",True),
                       runtime_reported_wall_s=field(log,"training_wall_seconds_including_validation",True),
                       precision_fallback="precision_fallback=fp32" in log,native_half_active=field(log,"native_half_active",True),matrix_active=field(log,"matrix_active",True),matrix_calls=field(log,"matrix_calls",True),matrix_shape_fallbacks=field(log,"matrix_shape_fallbacks",True))
-        for key in ("profile_batch_s","profile_forward_s","profile_backward_s","profile_optimizer_s","profile_checkpoint_s","profile_sync_submissions"):
+        for key in ("profile_batch_s","profile_forward_s","profile_backward_s","profile_optimizer_s","profile_checkpoint_s","profile_sync_submissions","end_to_end_tokens_per_second","qkv_backward_calls","async_snapshots","checkpoint_snapshot_s","checkpoint_disk_s","checkpoint_wait_s"):
             record[key]=field(log,key,True)
         save();return record
     pairs=[]
@@ -97,6 +102,8 @@ def main():
     evidence["pairs"]=pairs
     evidence["arithmetic_matched"]=not a.matrix_experiment
     evidence["validation_gate"]=all(abs(x["validation_delta"])<=a.validation_delta and x["precision_matched"] for x in pairs)
+    if a.v22_experiment:
+        evidence["validation_gate"] &= all((not r["v22"] or (r["qkv_backward_calls"] or 0)>0) and (not r["async_checkpoint"] or (r["async_snapshots"] or 0)>0) for r in evidence["runs"] if r["candidate"])
     if a.matrix_experiment:
         evidence["validation_gate"] &= all(r["matrix_active"]==1 and (r["matrix_calls"] or 0)>0 for r in evidence["runs"] if r["fast_path"])
     evidence["note"]="Process wall time includes setup, checkpointing and final validation. Old runtime's internal timer excludes final validation/checkpoint. Results are not independently verified hardware evidence."

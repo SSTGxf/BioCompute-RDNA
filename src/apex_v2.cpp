@@ -313,9 +313,9 @@ struct Runtime {
             std::array<U,12> header{0x32435442u,1,B,T,D,A,L,V,db,lb,step,U(params.size())};
             std::vector<size_t> ids;size_t count=0;for(auto& p:params){ids.push_back(p.w);ids.push_back(p.state);count+=size_t(p.count)*3;}
             req(count<=size_t(1024)*1024*1024/4,"Async checkpoint host snapshot exceeds 1 GiB");
-            Vec snapshot;snapshot.reserve(count);
-            e.downloadSequence(ids,[&](const float* v,size_t n){snapshot.insert(snapshot.end(),v,v+n);});
-            req(snapshot.size()==count,"Snapshot size mismatch");
+            Vec snapshot(count);size_t offset=0;
+            e.downloadSequenceBytes(ids,[&](const void* bytes,size_t n){req(n%4==0&&n/4<=count-offset,"Snapshot size mismatch");std::memcpy(snapshot.data()+offset,bytes,n);offset+=n/4;});
+            req(offset==count,"Snapshot size mismatch");
             checkpointSnapshotSeconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-t).count();++asyncSnapshots;
             checkpointWriter=std::async(std::launch::async,[path,temp,header,dataKey,snapshot=std::move(snapshot)](){
                 auto start=std::chrono::steady_clock::now();
