@@ -28,7 +28,7 @@ class Engine{
     VkPhysicalDeviceMemoryProperties mem{};VkCommandPool pool{};VkCommandBuffer cmd{};
     VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
     VkDescriptorPool dp{};std::array<VkPipeline,73> pipes{};std::vector<Buf> bufs;
-    VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false;
+    VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false;bool matrixEnabled=false;
     U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{};
 public:
     Engine()=default;Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
@@ -43,7 +43,7 @@ public:
         if(fence)vkDestroyFence(dev,fence,nullptr);
         for(auto& t:bufs){if(t.map)vkUnmapMemory(dev,t.m);if(t.b)vkDestroyBuffer(dev,t.b,nullptr);if(t.m)vkFreeMemory(dev,t.m,nullptr);}
         vkDestroyDevice(dev,nullptr);}if(instance)vkDestroyInstance(instance,nullptr);}
-    void init(U idx,const std::filesystem::path& dir,VkDeviceSize staging,bool tuned=false,U requestedSubgroup=0){
+    void init(U idx,const std::filesystem::path& dir,VkDeviceSize staging,bool tuned=false,U requestedSubgroup=0,bool enableMatrix=false){
         VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.3";
         U loader=VK_API_VERSION_1_0;
         auto enumerateVersion=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(vkGetInstanceProcAddr(VK_NULL_HANDLE,"vkEnumerateInstanceVersion"));
@@ -89,7 +89,8 @@ public:
             req((hasSG||api>=VK_API_VERSION_1_3)&&sgFeat.subgroupSizeControl&&(sgProp.requiredSubgroupSizeStages&VK_SHADER_STAGE_COMPUTE_BIT)
                 &&requestedSubgroup>=sgProp.minSubgroupSize&&requestedSubgroup<=sgProp.maxSubgroupSize
                 &&64/requestedSubgroup<=sgProp.maxComputeWorkgroupSubgroups,"Requested subgroup unsupported");
-            sgFeat.computeFullSubgroups=VK_FALSE;sgFeat.pNext=const_cast<void*>(di.pNext);di.pNext=&sgFeat;if(api<VK_API_VERSION_1_3)enabled.push_back(subgroupExt);
+            if(enableMatrix)req(sgFeat.computeFullSubgroups,"Matrix path unavailable: full subgroup feature");
+            sgFeat.computeFullSubgroups=enableMatrix?VK_TRUE:VK_FALSE;sgFeat.pNext=const_cast<void*>(di.pNext);di.pNext=&sgFeat;if(api<VK_API_VERSION_1_3)enabled.push_back(subgroupExt);
         }
         di.enabledExtensionCount=U(enabled.size());di.ppEnabledExtensionNames=enabled.data();
         std::cout<<"subgroup_size_control="<<((hasSG||api>=VK_API_VERSION_1_3)&&sgFeat.subgroupSizeControl)
@@ -105,6 +106,10 @@ public:
         std::cout<<"gpu_profile="<<family<<" device_uuid="<<hex(ids.deviceUUID)<<" driver_uuid="<<hex(ids.driverUUID)
                  <<" negotiated_api="<<api<<" queue_family="<<q<<" max_storage_bytes="<<l.maxStorageBufferRange<<"\n";
 #ifdef VK_KHR_cooperative_matrix
+        VkPhysicalDeviceCooperativeMatrixFeaturesKHR matrixFeature{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+        VkPhysicalDevice16BitStorageFeatures storage16{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
+        VkPhysicalDeviceVulkanMemoryModelFeatures memoryModel{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES};
+        bool tuple16=false;
         bool coopExt=std::any_of(ex.begin(),ex.end(),[](const auto& x){return std::strcmp(x.extensionName,VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME)==0;});
         if(coopExt){
             VkPhysicalDeviceCooperativeMatrixFeaturesKHR cf{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
@@ -115,12 +120,31 @@ public:
                 std::vector<VkCooperativeMatrixPropertiesKHR> modes(count);
                 for(auto& x:modes)x.sType=VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR;
                 if(get(phys,&count,modes.data())==VK_SUCCESS)for(U i=0;i<count;++i){
-                    auto& x=modes[i];std::cout<<"coop_m="<<x.MSize<<" coop_n="<<x.NSize<<" coop_k="<<x.KSize
+                    auto& x=modes[i];
+                    if(x.MSize==16&&x.NSize==16&&x.KSize==16&&x.scope==VK_SCOPE_SUBGROUP_KHR&&x.AType==VK_COMPONENT_TYPE_FLOAT16_KHR&&x.BType==VK_COMPONENT_TYPE_FLOAT16_KHR&&x.CType==VK_COMPONENT_TYPE_FLOAT32_KHR&&x.ResultType==VK_COMPONENT_TYPE_FLOAT32_KHR&&!x.saturatingAccumulation)tuple16=true;
+                    std::cout<<"coop_m="<<x.MSize<<" coop_n="<<x.NSize<<" coop_k="<<x.KSize
                       <<" coop_a="<<x.AType<<" coop_b="<<x.BType<<" coop_c="<<x.CType<<" coop_result="<<x.ResultType<<" coop_scope="<<x.scope<<"\n";
                 }
             }
         }else std::cout<<"cooperative_matrix_feature=0 cooperative_matrix_enabled=0\n";
+        if(enableMatrix){
+            req(api>=VK_API_VERSION_1_2&&coopExt&&tuple16&&nativeHalf&&(requestedSubgroup==32||requestedSubgroup==64),"Matrix path unavailable: exact tuple/features");
+            VkPhysicalDeviceCooperativeMatrixPropertiesKHR mp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR};
+            VkPhysicalDeviceProperties2 pp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};pp.pNext=&mp;vkGetPhysicalDeviceProperties2(phys,&pp);
+            VkPhysicalDeviceFeatures2 ff{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            ff.pNext=&matrixFeature;matrixFeature.pNext=&storage16;storage16.pNext=&memoryModel;vkGetPhysicalDeviceFeatures2(phys,&ff);
+            req(matrixFeature.cooperativeMatrix&&storage16.storageBuffer16BitAccess&&memoryModel.vulkanMemoryModel
+                &&(mp.cooperativeMatrixSupportedStages&VK_SHADER_STAGE_COMPUTE_BIT),"Matrix path unavailable: storage/memory model/stage");
+            matrixFeature.cooperativeMatrixRobustBufferAccess=VK_FALSE;
+            storage16.uniformAndStorageBuffer16BitAccess=VK_FALSE;storage16.storagePushConstant16=VK_FALSE;storage16.storageInputOutput16=VK_FALSE;
+            memoryModel.vulkanMemoryModelDeviceScope=VK_FALSE;memoryModel.vulkanMemoryModelAvailabilityVisibilityChains=VK_FALSE;
+            memoryModel.pNext=const_cast<void*>(di.pNext);di.pNext=&matrixFeature;
+            enabled.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+            di.enabledExtensionCount=U(enabled.size());di.ppEnabledExtensionNames=enabled.data();
+            matrixEnabled=true;std::cout<<"matrix_execution_opt_in=1\\n";
+        }
 #else
+        req(!enableMatrix,"Matrix path unavailable: Vulkan headers");
         std::cout<<"cooperative_matrix_probe=header_unavailable cooperative_matrix_enabled=0\n";
 #endif
         std::cout<<"native_fp16_available="<<nativeHalf<<" device_id="<<prop.deviceID<<" api_version="<<prop.apiVersion<<" subgroup_size="<<subgroup.subgroupSize<<" max_shared_bytes="<<l.maxComputeSharedMemorySize<<" timestamp_bits="<<bits<<"\n";
@@ -177,6 +201,25 @@ public:
         req(bufs.at(a).size>=bytes(uint64_t(m)*k)&&bufs.at(b).size>=bytes(uint64_t(k)*n)
            &&bufs.at(c).size>=uint64_t(m)*n*4&&(!(flags&2)||bufs.at(bias).size>=uint64_t(n)*4),"Apex buffer size");
         dispatch(18+precision*18+config,{a,b,c,bias},{m,n,k,flags},(n+31)/32,(m+31)/32);
+    }
+    void loadMatrix(const std::filesystem::path& dir,U wave){
+        req(matrixEnabled&&(wave==32||wave==64),"Matrix path unavailable: not enabled");
+        std::ifstream f(dir/("apex_matrix_w"+std::to_string(wave)+".spv"),std::ios::binary|std::ios::ate);
+        req(bool(f),"Matrix path unavailable: shader compiler");
+        std::streamoff len=f.tellg();req(len>0&&len%4==0&&len<=16*1024*1024,"Invalid matrix shader");
+        std::vector<U> code(size_t(len)/4);f.seekg(0);req(bool(f.read(reinterpret_cast<char*>(code.data()),len))&&code[0]==0x07230203u,"Matrix shader read");
+        VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};si.codeSize=code.size()*4;si.pCode=code.data();VkShaderModule sm{};
+        ck(vkCreateShaderModule(dev,&si,nullptr,&sm),"Matrix module");
+        VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT required{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT};required.requiredSubgroupSize=wave;
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.layout=pl;ci.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=sm;ci.stage.pName="main";ci.stage.pNext=&required;
+        ci.stage.flags=VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT_EXT;
+        auto r=vkCreateComputePipelines(dev,pipelineCache,1,&ci,nullptr,&pipes[72]);vkDestroyShaderModule(dev,sm,nullptr);ck(r,"Matrix pipeline");
+    }
+    void matrixGemm(size_t a,size_t b,size_t c,U m,U n,U k){
+        req(matrixEnabled&&m&&n&&k&&m%16==0&&n%16==0&&k%16==0,"Matrix alignment");
+        req(bufs.at(a).size>=uint64_t(m)*k*2&&bufs.at(b).size>=uint64_t(k)*n*2&&bufs.at(c).size>=uint64_t(m)*n*4,"Matrix buffer size");
+        dispatch(72,{a,b,c,a},{m,n,k,0},n/16,m/16);
     }
     void setDescriptorReuse(bool on){reuseDescriptors=on;}
     size_t alloc(VkDeviceSize size,bool host=false){
