@@ -358,3 +358,7 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME native_integration COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_integration.py" "$<TARGET_FILE:biocompute_apex_v2>" "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(native_integration PROPERTIES TIMEOUT 240)
 endif()
+
+add_executable(biocompute_info src/device_info.cpp)
+target_link_libraries(biocompute_info PRIVATE Vulkan::Vulkan)
+add_test(NAME device_inventory COMMAND biocompute_info)
