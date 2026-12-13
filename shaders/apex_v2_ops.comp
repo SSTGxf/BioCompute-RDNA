@@ -93,6 +93,8 @@ void main(){
   }
  }else if(p.flags==18u){ // apply global clip coefficient, optimizer header already populated
   for(uint i=g*64u+lane;i<p.m;i+=gl_NumWorkGroups.x*64u)c[i+4u]=a[i]*b[0];
+ }else if(p.flags==19u){ // initialize AdamW header in output
+  if(g==0u&&lane==0u){c[0]=uintBitsToFloat(p.m);c[1]=uintBitsToFloat(p.n);c[2]=1.0-pow(.9,float(p.k));c[3]=1.0-pow(.95,float(p.k));}
  }else if(p.flags==11u){ // gradient scale
   float scale=uintBitsToFloat(p.n);
   for(uint i=g*64u+lane;i<p.m;i+=gl_NumWorkGroups.x*64u)c[i]=a[i]*scale;
