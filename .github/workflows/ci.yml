@@ -34,6 +34,10 @@ jobs:
         run: |
           export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
           python3 tools/endurance_report.py --build build --device 0 --precision both --shape 33 65 31 --seconds 1 --warmup 0 --batch 4 --no-telemetry --out build/endurance-ci.json
+      - name: Architecture tuning database smoke
+        run: |
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          python3 tools/tune_arch.py --build build --device 0 --notes "Software Vulkan CI" --quick --repeats 3 --out build/arch-ci.json
       - name: Install CPU PyTorch for bridge parity
         run: |
           python -m venv .bridge-venv
