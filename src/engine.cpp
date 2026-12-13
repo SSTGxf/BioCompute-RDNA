@@ -31,7 +31,7 @@ class Engine{
     VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
     VkDescriptorPool dp{};std::array<VkPipeline,137> pipes{};std::vector<Buf> bufs;
     VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false;bool matrixEnabled=false;U matrixFormat=0,matrixDepth=16;bool useArena=false;std::vector<ArenaBlock> arenas;std::array<AsyncSlot,2> asyncSlots{};U asyncIndex{};
-    U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{},allocationLimit=std::numeric_limits<VkDeviceSize>::max();
+    U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{},allocationLimit=std::numeric_limits<VkDeviceSize>::max();std::filesystem::path cachePath;
 public:
     Engine()=default;Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
     ~Engine(){if(dev){vkDeviceWaitIdle(dev);
@@ -183,7 +183,23 @@ public:
 #endif
         std::cout<<"native_fp16_available="<<nativeHalf<<" device_id="<<prop.deviceID<<" api_version="<<prop.apiVersion<<" subgroup_size="<<subgroup.subgroupSize<<" max_shared_bytes="<<l.maxComputeSharedMemorySize<<" timestamp_bits="<<bits<<"\n";
         ck(vkCreateDevice(phys,&di,nullptr,&dev),"device");vkGetDeviceQueue(dev,q,0,&queue);
-        VkPipelineCacheCreateInfo pc{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};ck(vkCreatePipelineCache(dev,&pc,nullptr,&pipelineCache),"pipeline cache");
+        VkPipelineCacheCreateInfo pc{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+        std::vector<char> initial;
+        if(!cachePath.empty()){
+            std::ifstream file(cachePath,std::ios::binary|std::ios::ate);
+            if(file){auto n=file.tellg();
+                if(n>=std::streamoff(sizeof(VkPipelineCacheHeaderVersionOne))&&n<=64*1024*1024){
+                    initial.resize(size_t(n));file.seekg(0);file.read(initial.data(),n);
+                    VkPipelineCacheHeaderVersionOne h{};std::memcpy(&h,initial.data(),sizeof(h));
+                    if(!file||h.headerSize<sizeof(h)||h.headerSize>initial.size()||h.headerVersion!=VK_PIPELINE_CACHE_HEADER_VERSION_ONE||h.vendorID!=prop.vendorID||h.deviceID!=prop.deviceID||std::memcmp(h.pipelineCacheUUID,prop.pipelineCacheUUID,VK_UUID_SIZE))initial.clear();
+                }
+            }
+        }
+        pc.initialDataSize=initial.size();pc.pInitialData=initial.empty()?nullptr:initial.data();
+        auto cacheResult=vkCreatePipelineCache(dev,&pc,nullptr,&pipelineCache);
+        bool cacheLoaded=!initial.empty()&&cacheResult==VK_SUCCESS;
+        if(cacheResult!=VK_SUCCESS&&!initial.empty()){pc.initialDataSize=0;pc.pInitialData=nullptr;cacheResult=vkCreatePipelineCache(dev,&pc,nullptr,&pipelineCache);}
+        ck(cacheResult,"pipeline cache");if(!cachePath.empty())std::cout<<"pipeline_cache_loaded="<<cacheLoaded<<"\n";
         VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};pi.queueFamilyIndex=q;pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;ck(vkCreateCommandPool(dev,&pi,nullptr,&pool),"pool");
         VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};ca.commandPool=pool;ca.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ca.commandBufferCount=1;ck(vkAllocateCommandBuffers(dev,&ca,&cmd),"command");
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};ck(vkCreateFence(dev,&fi,nullptr,&fence),"fence");
@@ -307,6 +323,20 @@ public:
     uint64_t v2Allocated()const{return allocated;}
     uint64_t v2BufferBytes(size_t id)const{return bufs.at(id).size;}
     void setArena(bool on){useArena=on;}
+    void setPipelineCachePath(const std::filesystem::path& p){req(!dev,"Set cache path before initialization");cachePath=p;}
+    void savePipelineCache(){
+        if(cachePath.empty())return;
+        try{
+            size_t n=0;ck(vkGetPipelineCacheData(dev,pipelineCache,&n,nullptr),"cache size");
+            req(n>=sizeof(VkPipelineCacheHeaderVersionOne)&&n<=64*1024*1024,"Cache size limit");
+            std::vector<char> data(n);ck(vkGetPipelineCacheData(dev,pipelineCache,&n,data.data()),"cache data");
+            auto temp=cachePath;temp+=".partial";if(cachePath.has_parent_path())std::filesystem::create_directories(cachePath.parent_path());
+            std::ofstream out(temp,std::ios::binary|std::ios::trunc);out.write(data.data(),n);out.close();req(bool(out),"Cache write");
+            std::error_code ec;std::filesystem::rename(temp,cachePath,ec);
+            if(ec){std::filesystem::remove(cachePath,ec);ec.clear();std::filesystem::rename(temp,cachePath,ec);if(ec)throw std::runtime_error(ec.message());}
+            std::cout<<"pipeline_cache_saved=1\n";
+        }catch(const std::exception& ex){std::cerr<<"Pipeline cache not saved: "<<ex.what()<<"\n";}
+    }
     void setAllocationLimit(uint64_t bytes){req(bytes>=allocated,"Allocation budget below committed bytes");allocationLimit=bytes;}
     U v2Groups(uint64_t count,U group=64)const{return U(std::min<uint64_t>({(count+group-1)/group,4096,prop.limits.maxComputeWorkGroupCount[0]}));}
     void setDescriptorReuse(bool on){reuseDescriptors=on;}
