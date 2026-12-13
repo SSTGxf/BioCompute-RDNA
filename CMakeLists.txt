@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(BioComputeRDNA VERSION 0.9.4 LANGUAGES CXX)
+project(BioComputeRDNA VERSION 0.9.4.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Vulkan REQUIRED COMPONENTS glslc)
