@@ -10,7 +10,29 @@ This development branch preserves the v0.9.4.1 main branch. It is not a released
 - Regression test compares weights/moments, held-out loss, submission counts, cross-path resume, recomputation and zero/nonzero dropout.
 
 ## Physical acceptance
-Use the same RX 5700 XT, driver, corpus/tokenizer hashes, batch 8, context 128, seed, precision, checkpoint interval, schedule and 54,419,200-parameter Sinclair architecture. Run both paths (and the preserved v0.9.4.1 control) for at least 100 matched steps and 1,000 sustained steps, using fresh output paths. Record end-to-end rate, phase profile, validation loss, memory and exact settings. Do not claim speedups from software Vulkan or unmatched precision. Initial observed control about 976 tokens/s, pending completed-run evidence. Target 2,000; stretch 3,000; neither is a measured result.
+Use the same RX 5700 XT, driver, corpus/tokenizer hashes, batch 8, context 128, seed, precision, checkpoint interval, schedule and 54,419,200-parameter Sinclair architecture. Run both paths (and the preserved v0.9.4.1 control) for at least 100 matched steps and 1,000 sustained steps, using fresh output paths. Record end-to-end rate, phase profile, validation loss, memory and exact settings. Do not claim speedups from software Vulkan or unmatched precision. Completed v0.9.4.1 control: 977.26 tokens/s derived from the operator-reported wall time; see evidence below. Target 2,000; stretch 3,000; neither is a measured result.
+
+## Completed physical control — December 13, 2026
+
+Operator-provided screenshot reports PASS for the 1,000-step real Sinclair v0.4 corpus run on RX 5700 XT, native BioCompute (no PyTorch). This is reported evidence, not an independently reproduced run.
+
+| Metric | Reported result |
+|---|---:|
+| Parameters | 54,419,200 |
+| Batch / context | 8 / 128 |
+| Completed optimizer steps | 1,000 |
+| Training tokens (assuming accumulation 1) | 1,024,000 |
+| Initial training loss | 9.09841 |
+| Final held-out validation loss | 6.24684 |
+| Reported wall time (seconds) | 1,047.83 |
+| Derived throughput | 977.26 tokens/s |
+| Initial / final displayed rate | 1,044 / 977 tokens/s |
+| Reported allocation | 2.036 GB |
+| Final checkpoint (bytes) | 653,030,456 |
+
+Checkpoint recovery was separately reported as passing (5 to 10 steps). The v0.9.4.1 runtime's timer labelled including validation actually precedes held-out validation and final checkpoint; if the supplied time came from that timer rather than an external clock, total end-to-end time is slightly higher. Raw logs, exact settings, corpus hashes and external wall timing remain to be archived. Initial training loss and final validation loss are different measures. No T4 or other GPU performance claims.
+
+The initial v0.9.5 development commit d8259e7 passed [Vulkan software CI](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49114787082) and [Windows UI packaging](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49114787036). Physical fast-path performance is not yet measured.
 
 ## Remaining scope
 GPU timestamp profiler; dependency-specific barriers; reusable command graph; fused AdamW; QKV and tiled attention; GEMM shape tuning and persistent validated winners; cached half weights/native FP16 with FP32 master weights and parity; checkpoint I/O; Windows UI/package verification; physical release gate. Keep main unchanged until the candidate is validated.
