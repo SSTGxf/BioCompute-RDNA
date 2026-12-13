@@ -37,6 +37,9 @@ class Settings:
     budget_mib: int = 6144
     pooled: bool = True
     optimized: bool = True
+    recompute: bool = False
+    autotune: bool = False
+    mixed: bool = False
 
     def validate(self):
         bounds = {"device":(0,1024),"batch":(1,8),"context":(1,128),"width":(1,640),
@@ -51,7 +54,7 @@ class Settings:
             v=getattr(self,key)
             if not math.isfinite(v) or not lo<=v<=hi: raise ValueError(f"Invalid {key}")
         if self.warmup>self.schedule: raise ValueError("Warmup exceeds schedule horizon")
-        if type(self.pooled) is not bool or type(self.optimized) is not bool: raise ValueError("Invalid kernel/pool toggle")
+        if any(type(getattr(self,k)) is not bool for k in ("pooled","optimized","recompute","autotune","mixed")) or (self.autotune and self.mixed): raise ValueError("Invalid kernel/pool toggle or conflicting mixed/autotune modes")
         return self
 
 def exe(s,name):
@@ -70,7 +73,7 @@ def native(s):
 
 def options_file(s,path,initial="",stop=""):
     s.validate()
-    values={k:getattr(s,k) for k in ("accumulation","warmup","schedule","min_lr","decay","clip","interval","budget_mib","pooled","optimized")}
+    values={k:getattr(s,k) for k in ("accumulation","warmup","schedule","min_lr","decay","clip","interval","budget_mib","pooled","optimized","recompute","autotune","mixed")}
     if initial: values["initial_weights"]=str(Path(initial).resolve())
     if stop: values["stop_file"]=str(Path(stop).resolve())
     if any("\n" in str(v) or "\r" in str(v) for v in values.values()): raise ValueError("Invalid option path")
@@ -88,13 +91,14 @@ def train_command(s,train,val,output,options,resume="",initial="",stop=""):
 
 def benchmark_command(s,precision="fp32",shape=(128,640,640),choice="auto",repeats=5,batch=1):
     s.validate()
-    if precision not in ("fp32","packed","native") or any(not 1<=int(x)<=1024 for x in shape): raise ValueError("Invalid benchmark precision/shape")
+    if precision not in ("fp32","packed","native") or len(shape)!=3 or any(not 1<=int(x)<=1024 for x in shape) or not 3<=int(repeats)<=100 or not 1<=int(batch)<=16: raise ValueError("Invalid benchmark precision/shape")
     if choice not in ("auto","baseline") and not (str(choice).isdigit() and 0<=int(choice)<36): raise ValueError("Invalid candidate")
     return [exe(s,"biocompute_apex"),precision,*map(str,shape),str(Path(s.build).resolve()),str(s.device),str(choice),str(repeats),str(batch),"plain","42"]
 
 def generate_command(s,checkpoint,prompt,output,count,options):
+    if not 1<=int(count)<=1024:raise ValueError("Generation count must be 1..1024")
     if not Path(checkpoint).is_file() or not Path(prompt).is_file() or Path(output).exists(): raise ValueError("Existing model/prompt and new output required")
-    cfg=Settings(**asdict(s));cfg.batch=1;cfg.accumulation=1
+    cfg=Settings(**asdict(s));cfg.batch=1;cfg.accumulation=1;cfg.mixed=False;cfg.autotune=False
     return native(cfg)+["--generate",str(Path(checkpoint).resolve()),str(Path(prompt).resolve()),str(Path(output).resolve()),str(int(count))]+options_file(cfg,options)
 
 def load_yaml(path,settings=None):
