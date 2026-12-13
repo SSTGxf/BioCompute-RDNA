@@ -10,7 +10,7 @@ int main(int argc,char** argv){try{
     std::string mode=argv[1];
     req(mode=="fp32"||mode=="packed"||mode=="native","Invalid precision");
     U m=parse(argv[2],1024),n=parse(argv[3],1024),k=parse(argv[4],1024),device=parse(argv[6],1024);
-    U variant=parse(argv[7],24),duration=parse(argv[8],300),warmup=parse(argv[9],120),batch=parse(argv[10],16);
+    U variant=parse(argv[7],42),duration=parse(argv[8],300),warmup=parse(argv[9],120),batch=parse(argv[10],16);
     req(m&&n&&k&&duration&&batch,"Invalid dimensions or duration");
     bool native=mode=="native",packed=mode!="fp32";
     U flags=packed?1u:0u;
