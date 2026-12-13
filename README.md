@@ -1,29 +1,32 @@
-# BioCompute-RDNA v0.9.4.1
+# BioCompute-RDNA
 
-**Apex Tech V2** — native training technology generation 2. RX 5700 XT is the primary development target; RX 9070 XT development is frozen.
+**BioCompute v0.9.4.1 | Apex Tech V2 | Control Center V1 | Native Runtime API V1**
 
-Private Vulkan AI compute research for AMD RDNA 1, initially targeting the RX 5700 XT and comparing against the Tesla T4. The integration bridge lives here; BioLLM and Yamanaka repositories remain unchanged.
+Independent Vulkan compute and language-model training research, focused on the AMD Radeon RX 5700 XT (Navi 10 / RDNA 1). BioCompute combines a native transformer training runtime, a Windows desktop control center and reproducible GPU compute benchmarks. Its first model target is Sinclair from BioLLM.
 
-## Milestones included
+**Release status: developer preview.** Small-model numerical validation and integration tests have passed on software Vulkan. Full Sinclair training on physical hardware is not yet validated. RX 9070 XT development is frozen; existing experimental RDNA 4 compatibility code is retained.
 
-| Version | Implemented |
-|---|---|
-| 0.1 | Original square FP32 benchmark, retained as biocompute |
-| 0.2 | Device-local buffers, reusable host-coherent staging, rectangular register-tiled FP32 GEMM, device limits and heap reporting, device copy bandwidth |
-| 0.3 | Packed binary16 inputs, independent bit-pattern check, FP32 accumulation, optional native FP16 multiplication with FP32 accumulation |
-| 0.4 | Fused linear+bias+ReLU, GELU, residual addition, stable row softmax, row layer normalization, multi-dispatch forward graph with reusable tensors |
-| 0.5 | FP32 transpose, ReLU/MSE gradients, bias reduction, SGD and fixed-hyperparameter AdamW kernels; two-layer MLP training graph with CPU parity |
-| 0.6 | C ABI for linear forward/backward; opt-in PyTorch autograd adapter preserving tied parameters and state_dict keys; BioGPT smoke script |
-| 0.7 | Opt-in 16x32 and 32x32 register-blocked GEMM candidates, FP32/packed/native modes, numerical parity and fused epilogue checks |
-| 0.8 | Aligned packed-word loading, shape-specific candidate benchmarking, timing percentiles, 1–128 MiB verified copy profiler, JSON evidence harness and RX 5700 XT research documentation |
+[Download Windows Control Center](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715169/artifacts/16670969199) · [Installation guide](docs/BIOCOMPUTE-V0941.md) · [Apex Tech V2](docs/APEX-TECH-V2.md) · [Validated CI run](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715147)
 
-The newer runtime uses 64-lane workgroups, 16x16 shared tiles with padding and four FP32 output accumulators per lane. It prefers non-host-visible device-local memory where available. This is an optimization candidate, not proof of RDNA-specific peak utilization. It reports actual allocated bytes including staging, not total VRAM usage or current free memory.
+## Download and run
 
-Native FP16 requires the Vulkan 1.1 KHR shader float16/int8 extension and shaderFloat16 feature. On devices where this path is not exposed, native mode explicitly skips (exit 77); packed mode still uses binary16 storage and FP32 arithmetic without requiring native FP16. Native mode rounds each multiplication to binary16 before FP32 accumulation. It is not equivalent to tensor-core mixed precision. Packed test inputs are multiples of 1/1024; native tests use multiples of 1/16 so products are exactly representable. More demanding rounding, overflow and underflow tests are required before training.
+### Windows Control Center
 
-## Build
+The [v0.9.4.1 Windows Actions artifact](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715169) contains the unsigned **BioCompute-Control-Center.exe** in a ZIP archive. Sign in with repository access, scroll to **Artifacts**, download **BioCompute-Control-Center-v0.9.4.1**, and extract it.
 
-Install a current Vulkan SDK with glslc, GPU driver, CMake 3.24+ and C++17 compiler. On Windows run a Visual Studio developer shell.
+**The artifact contains the UI only**, not the native compute executables or SPIR-V shaders. To assemble the complete local package, install a current Vulkan SDK with glslc, GPU driver, CMake 3.24+, Visual Studio C++17 build tools and Python 3.12. From a Visual Studio developer PowerShell in the repository root:
+
+```powershell
+git pull origin main
+.\tools\package_biocompute.ps1
+.\package\BioCompute-Control-Center.exe
+```
+
+In Control Center, open Settings and select the absolute path of the `package` folder as the build/shader directory. Refresh Hardware inventory, choose the correct Vulkan adapter index, save settings and run the small native smoke test. The EXE is not a driver installer. Physical Windows UI and GPU operation still require testing.
+
+The Actions artifact is temporary (currently scheduled to expire March 13, 2027), not a permanent GitHub Release download.
+
+### Build the native engine
 
 ```sh
 cmake -S . -B build
@@ -31,224 +34,142 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-Windows, from the repository root:
+Windows Release examples:
 
 ```powershell
-.\build\Release\biocompute.exe 256 .\build\matmul.spv 0
-.\build\Release\biocompute_engine.exe gemm 256 256 256 build 0
-.\build\Release\biocompute_engine.exe packed 256 256 256 build 0
-.\build\Release\biocompute_engine.exe native 256 256 256 build 0
-.\build\Release\biocompute_engine.exe neural 33 65 31 build 0
-.\build\Release\biocompute_engine.exe copy 1024 1024 1 build 0
+.\build\Release\biocompute_info.exe
+.\build\Release\biocompute_apex_v2.exe 2 4 8 2 2 16 3 build 0 0 .001
 ```
 
-On Linux with a single-config generator use `./build/biocompute_engine` and the same arguments. Replace device index 0 with the actual RX 5700 XT index printed at startup. For the original benchmark use the same device and dimensions.
+For single-configuration Linux builds use the executables directly under `build/`. Replace device index 0 as appropriate; CTest defaults to adapter 0. The UI can also run from source with Python Tk and PyYAML: `python tools/control_center.py`.
 
-New CLI: `biocompute_engine MODE M N K shader_dir device_index`. Dimensions 1–1024 (reference validation cost). Modes:
-- gemm: FP32 rectangular matrix multiplication.
-- packed: FP16 input storage, FP32 multiplication and accumulation.
-- native: FP16 multiplication, FP32 accumulation when supported.
-- neural: FP32 GEMM, fused bias/ReLU and a device-resident linear/GELU/residual/layernorm/softmax forward graph. Layernorm has no learned affine terms.
-- copy: device-local M*N float copy; K is a positive unused placeholder.
+## Current capabilities
 
-All GEMM and copy benchmarks check every repetition against independent CPU references, with two warmups and ten timed repetitions. GPU timestamp and submit/wait timings are reported separately; upload/readback and host reference are excluded from GEMM timing. Copy effective read+write bandwidth is 2*bytes/time, not a guaranteed measurement of external GDDR bandwidth (cache and driver behavior matter). Small shapes are for correctness, not sustained GPU performance.
+| Component | Version / status |
+|---|---|
+| BioCompute | **v0.9.4.1** — developer preview |
+| Apex Tech | **V2** — experimental native compute technology |
+| Control Center | **V1** — Windows UI packaged in CI |
+| Native Runtime API | **V1** — Python process/CLI interface |
+| Radeon RX 5700 XT | Primary physical research target |
+| Radeon RX 9070 XT | Development on hold; experimental code retained |
+| BioCompute v1.0 | Not released |
 
-CI uses Mesa Lavapipe software Vulkan on Linux, including odd/partial tile dimensions, odd packed tails, neural graph reference, extreme softmax, copy and invalid shape tests. Native FP16 tests may skip if unavailable. These tests do not establish Windows driver compatibility or physical GPU speed.
+| Area | Implemented in current source |
+|---|---|
+| Compute | FP32 rectangular and direct-transpose GEMM, aligned vector kernels, legacy Apex candidates, separate packed/native FP16 benchmarks |
+| Native training | Configurable multilayer/multihead causal transformer, affine normalization, GELU, dropout, tied embeddings, GPU gradients and AdamW |
+| Workflow | Sinclair YAML and BPE import, token corpus training, gradient accumulation, warmup/cosine schedule, held-out loss, periodic checkpoints and safe stop |
+| Memory | Device-local pooling, scratch reuse, optional activation recomputation, explicit engine allocation limit |
+| Optimization | Opt-in first-use shape tuning against scalar FP32; in-process winner map; persistent Vulkan pipeline compilation cache |
+| Precision | Default FP32; experimental binary16 input packing with FP32 FMA and nonfinite fallback before optimizer update |
+| Inference | Native greedy token generation from native checkpoints |
+| Desktop | Settings persistence, real runtime controls, training and benchmark launch, reported loss chart and logs |
+| Diagnostics | Vulkan adapter inventory, optional driver heap budgets, measured tokens/sec and optional matched LibreHardwareMonitor WMI telemetry |
 
-## GPU training smoke (v0.5)
+Native C++/Vulkan execution does not require PyTorch, CUDA or ROCm. Python supplies the frontend, tokenization and orchestration. Apex Tech V2 is a specialized transformer runtime, not a general-purpose PyTorch device or complete replacement for every PyTorch operator.
 
-Windows: ` .\\build\\Release\\biocompute_train.exe build 0 40 ` (remove surrounding spaces).
-Linux: `./build/biocompute_train build 0 40`.
+## Version history
 
-This fixed synthetic regression MLP uses ReLU, MSE, FP32 forward and
-backward, and GPU AdamW (betas .9/.999, eps 1e-8, weight decay .01,
-learning rate .025). Parameters, activations and moments stay allocated
-on device. Each step is one command submission; debug readbacks and an
-independent CPU calculation validate gradients, parameters and moments
-after every step. The test requires loss reduction, with at least 65%
-reduction at 40 steps. These are training correctness checks, not
-production throughput numbers. SGD is implemented separately; this
-training smoke exercises AdamW.
+These are documented development milestones, not a claim that each version has a separate GitHub Release asset or tag.
 
-## Experimental BioLLM integration (v0.6)
+| BioCompute version | Major changes |
+|---|---|
+| **v0.9.4.1** | Native integration, Control Center V1, Runtime API V1, scheduling, gradient accumulation, activation recomputation, checkpoint migration, greedy generation, runtime tuning and experimental mixed precision. [Notes](docs/BIOCOMPUTE-V0941.md) |
+| **v0.9.4** | **Apex Tech V2**: configurable multilayer/multihead training, affine normalization, tied embeddings, dropout, direct-transpose vector GEMM, native corpus training and resume. [Notes](docs/APEX-TECH-V2.md) |
+| **v0.9.3.1** | 108 precision-specific Apex GEMM shader configurations, including 54 ping-pong additions; split-K, portable BF16/FP8 storage, optional matrix experiments, asynchronous host uploads and tiny resident training prototypes. [Notes](docs/APEX-COMPLETION.md) |
+| **v0.9.3** | Project Apex: 54 precision-specific vector GEMM shaders, correctness-gated tuning, cache revalidation, device memory arena and resident forward graph. [Notes](docs/APEX-V093.md) |
+| **v0.9.2** | RDNA 1/RDNA 4 capability negotiation, architecture tuning database, new GEMM candidates and matrix capability discovery. [Notes](docs/RDNA4-V092.md) |
+| **v0.9.1** | Sustained GEMM endurance runner, optional Windows telemetry and BioGPT bridge throughput tools. [Notes](docs/ENDURANCE-V091.md) |
+| **v0.9** | Navi 10 performance laboratory: batched dispatch, 64×32 candidate, subgroup feature gates and three bandwidth paths. |
+| **v0.8** | Aligned packed-word loading, shape-specific tuning, timing distributions, bandwidth profiler and JSON evidence. |
+| **v0.7** | Register-blocked 16×32 and 32×32 GEMM candidates and precision/epilogue parity. |
+| **v0.6** | Native linear C ABI and optional PyTorch autograd bridge. |
+| **v0.5** | GPU MLP training smoke, transpose, gradients, SGD and AdamW. |
+| **v0.4** | Fused linear/bias/ReLU, GELU, residual, softmax and non-affine layer normalization. |
+| **v0.3** | Packed binary16 input storage and feature-gated native half multiplication with FP32 accumulation. |
+| **v0.2** | Device-local buffers, staging, rectangular GEMM and copy bandwidth. |
+| **v0.1** | Original square FP32 Vulkan benchmark. |
 
-The shared library is `build/Release/biocompute_linear.dll` on Windows
-with Visual Studio, or `build/libbiocompute_linear.so` on Linux.
-Install PyTorch in the Python environment. To run parity using the actual
-BioLLM model code, clone BioLLM separately and point to its checkout:
+Apex Tech is versioned independently of BioCompute. v0.9.3.2 was used in planning, but a separate released source milestone under that number is not established by the available repository history; the documented Apex Tech V2 implementation is v0.9.4.
+
+## Validation
+
+The [v0.9.4.1 CI run](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715147) for commit [17c6036](https://github.com/SSTGxf/BioCompute-RDNA/commit/17c6036cf57e7fcfdc0817392fe6b3a4fc6756d0) completed successfully:
+
+- **90 CTest cases: 88 passed, zero failed, two skipped** (unsupported requested subgroup sizes).
+- Independent small-model PyTorch parity for logits, gradients and optimizer updates passed.
+- Native integration, checkpoint resume, device inventory, legacy bridge and benchmark/tuning evidence checks passed.
+- [Windows Control Center packaging](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715169) succeeded and uploaded an EXE.
+
+The numerical CI uses Mesa Lavapipe software Vulkan. Packaging is not a physical desktop UI or GPU test. These results do not establish full Sinclair correctness, Navi 10 throughput, thermal stability or time to equal validation loss.
+
+### Historical RX 5700 XT performance
+
+Collaborator-reported historical GEMM measurements recorded in the engineering notes; raw hardware evidence was not independently reproduced.
+
+| Version | FP32 GFLOP/s | Native FP16 GFLOP/s |
+|---|---:|---:|
+| v0.6 | 699.643 | 628.445 |
+| v0.8 | 866.900 | 1,166.350 |
+| v0.9 | 866.424 | 1,164.907 |
+| v0.9.2 | 1,396.501 | 1,221.341 |
+
+The v0.9 16-pass transfer test reported **145.134 GB/s effective read+write**. This is not a direct measurement of external VRAM bus bandwidth. Later batched dispatch measurements use a different timing scope and cannot be treated as isolated kernel speedups.
+
+Sources: [Navi 10 research](docs/RDNA1-5700XT-RESEARCH.md), [Endurance notes](docs/ENDURANCE-V091.md), [Apex baseline](docs/APEX-V093.md). No new v0.9.4.1 physical throughput or superiority over Tesla T4 is claimed.
+
+Native FP16 benchmark multiplication rounds the product to binary16 before FP32 accumulation. The experimental mixed training path instead unpacks binary16 operands and uses FP32 FMA. Unsupported native FP16 benchmark modes explicitly skip. Neither mode implies tensor-core acceleration.
+
+## Sinclair native training
+
+The runtime accepts Sinclair's target architecture: 10 layers, 10 heads, width 640, context 128, vocabulary 8,000 (54,419,200 parameters). Full-scale execution remains an unverified hardware gate. Microbatch size is limited to 8 and at most 1,024 tokens; gradient accumulation supports larger effective batches. Existing YAML batch sizes outside the runtime limits must be adjusted.
 
 ```powershell
-python tests/test_torch_bridge.py build/Release/biocompute_linear.dll build --biollm ../BioLLM --device 0
+python tools/biocompute_cli.py encode tokenizer.json train.txt train.u32
+python tools/biocompute_cli.py encode tokenizer.json val.txt val.u32
+python tools/biocompute_cli.py train --config path/to/sinclair.yaml --build build --train train.u32 --val val.u32 --output run.bin
 ```
 
-Without --biollm the test uses a synthetic tied-weight PyTorch model.
-On Linux change the library path to the .so above. The test compares
-logits, loss, all gradients and parameter updates against CPU PyTorch
-over two AdamW steps.
+YAML import requires PyYAML. Use the same saved tokenizer for both corpora, with a genuine independent validation split. Offline migration from an existing trusted PyTorch checkpoint is available with `python tools/biocompute_cli.py convert checkpoint.pt initial-weights.bin` (requires PyTorch only for conversion). Pass the weights with `--initial` to start a fresh native run; the PyTorch optimizer state is not imported. Native checkpoints preserve native optimizer moments and step and support `--resume`.
 
-From a Python script with the BioCompute-RDNA/python directory on
-sys.path:
+See [v0.9.4.1 engineering notes](docs/BIOCOMPUTE-V0941.md) for the full command syntax, generation, settings and recovery instructions.
 
-```python
-from biocompute import Backend, install_linear
-# model is an existing CPU float32 BioGPT model; install before creating optimizer.
-with Backend("build/Release/biocompute_linear.dll", "build", device=0) as backend:
-    replaced = install_linear(model, backend)
-    print(replaced)
-    # Construct torch.optim.AdamW and run ordinary forward/backward here.
-    # All model calls must finish before the context closes.
-```
+### Legacy PyTorch bridge
 
-Only selected nn.Linear operations use Vulkan FP32; inputs, weights and
-outputs are transferred per call. The default weight-size cap is
-1,048,576 elements; larger linear layers stay on CPU. Shapes outside
-the native limits fail explicitly. Original Parameter objects and tied
-weights are retained. Attention, embeddings, dropout, normalization,
-loss, and the PyTorch optimizer stay on CPU. This is not a torch
-device, not an arbitrary autograd engine, not mixed-precision training,
-and does not support higher-order gradients. Do not use it with CUDA
-tensors, autocast, torch.compile or multiprocessing. The adapter owns
-a bounded cache of native sessions, serializes dispatches and requires
-explicit close. It may be much slower than CPU at this stage because
-of transfer and pipeline overhead. No change to the production BioLLM
-training entrypoint or frozen Yamanaka research pipeline.
+The original optional C ABI / Python autograd bridge remains available under `python/biocompute.py`. It accelerates selected FP32 linear operations and retains original parameters and tied weights. Other operations and the PyTorch optimizer remain on CPU, with per-call transfers; larger or unsupported layers may remain on CPU. This is separate from native training. BioLLM's default training backend has not been changed.
 
-## Remaining research
+## Benchmark and profiling tools
 
-First benchmark stock RX 5700 XT, then a separately stability-tested overclock. Never overclock automatically. Record sustained clocks, power, temperatures, driver, shape and precision. Compare with T4 using identical Vulkan shapes and separately optimized CUDA reference. Larger buffers, timing distributions, persistent transformer tensors, affine normalization, attention/backward, embeddings, mixed-precision training, checkpoint integration and full-model parity remain future work. The limited linear bridge is not full-model GPU training. No T4 performance win is claimed.
+| Tool | Purpose |
+|---|---|
+| biocompute_engine / biocompute_train | Original compute and synthetic training validation |
+| biocompute_tune / biocompute_apex | Correctness-checked GEMM candidate timing |
+| biocompute_bandwidth / biocompute_stream | Effective read/write bandwidth tests |
+| biocompute_endurance | Sustained GEMM testing |
+| tools/benchmark_rdna.py / tools/profile_navi.py | Reproducible benchmark evidence |
+| tools/apex_tune.py / tools/apex_validate.py | Candidate discovery and validation |
+| tools/endurance_report.py | Optional matched physical telemetry and endurance evidence |
+| biocompute_info | Adapter inventory and supported memory budget reporting |
 
+Use the linked version-specific notes for exact arguments. No tool automatically overclocks hardware. Telemetry requires the operator to match the physical sensor adapter to the Vulkan adapter; absent sensors are not fabricated.
 
-## v0.7/v0.8 optimization laboratory
+## Remaining gates before v1.0
 
-Read [RDNA 1 / RX 5700 XT research](docs/RDNA1-5700XT-RESEARCH.md)
-for architecture, theoretical limits, roofline calculations, prior
-reported hardware baseline, profiling tools, precise numerical
-contracts, benchmark protocol, remaining experiments and sources.
+- Validate the full Sinclair architecture on physical RX 5700 XT, including forward/backward and real-corpus 100/1,000-step training.
+- Compare validation loss and time to equivalent learning against PyTorch using matched data, configuration and precision.
+- Verify sustained hardware stability, Windows UI/runtime operation, checkpoint recovery and measured training throughput.
+- Complete general reusable allocation, dynamic memory-budget management, persistent tuning-winner validation, native FP16 training arithmetic and dynamic loss scaling as appropriate.
+- Integrate the validated backend into BioLLM's own UI/training workflow. Split-K and wavefront overrides are not currently native training controls.
 
-Build Release as above. Run the numerical suite first. CTest defaults
-to device 0, so confirm that it is the intended GPU on multi-GPU PCs.
-Then from the repository root on Windows:
+**BioCompute v0.9.4.1 is a developer preview, not v1.0.** Existing benchmark and bridge paths are retained. RX 9070 XT development remains frozen.
 
-```powershell
-.\build\Release\biocompute_tune.exe fp32 1024 1024 1024 build 0 auto 15
-.\build\Release\biocompute_tune.exe packed 1024 1024 1024 build 0 auto 15
-.\build\Release\biocompute_tune.exe native 1024 1024 1024 build 0 auto 15
-.\build\Release\biocompute_bandwidth.exe 64 build 0 15
-python tools/benchmark_rdna.py --build build --device 0 --profile stock --notes "Record actual driver, clocks, power and thermals; unknown if unavailable" --out build/rdna-stock.json
-```
+## Engineering documentation
 
-For Linux use the single-config binaries in build/. Select actual
-device index instead of 0 when needed. For a small sanity check append
---quick --repeats 3 to the Python command and choose a new output path.
-
-The tuner compares baseline, tile16 (16 rows x 32 columns), and tile32
-(32x32), using equal inputs and full independent CPU reference checks
-on each dispatch. Pass baseline/tile16/tile32 instead of auto to test
-one candidate, and optionally append plain/bias/relu to test epilogues.
-Native half uses the same restricted numerical semantics as v0.6.
-No mixed-precision training claim. Candidate selection is a local
-benchmark recommendation, not a persisted training dispatch policy.
-Existing training and bridge behavior remain unchanged. The runner
-records actual binary/shader hashes, commit, raw logs, timing and
-operator-attested conditions. It does not change clocks, collect
-telemetry or report hardware counters. No measured speedup on the
-RX 5700 XT for these versions until physical testing.
-
-
-## v0.9 Navi 10 performance laboratory
-
-New 64x32 GEMM candidate, optional feature-gated wave32/wave64 requests,
-1–16 resident dispatches per timing sample, three sustained bandwidth
-paths (transfer, scalar compute, 128-bit vector compute), memory type
-logging and a reproducible profiling sweep. Previous candidates are
-retained. Training and the BioLLM bridge retain their existing kernel
-defaults pending physical parity and measured gains.
-
-Windows Release build from repository root (replace GPU index as needed):
-```powershell
-cmake -S . -B build
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
-.\build\Release\biocompute_stream.exe transfer 64 build 0 10 8 1024
-.\build\Release\biocompute_stream.exe scalar 64 build 0 10 8 1024
-.\build\Release\biocompute_stream.exe vector 64 build 0 10 8 1024
-.\build\Release\biocompute_tune.exe fp32 1024 1024 1024 build 0 auto 20 plain 8 0
-.\build\Release\biocompute_tune.exe native 1024 1024 1024 build 0 auto 20 plain 8 0
-python tools/profile_navi.py --build build --device 0 --profile stock --notes "Record actual driver, sustained clocks, power and temperature" --out build/navi-stock.json
-```
-
-On Linux use the single-config executables under build/. The final
-tuner argument is subgroup request 0 (default), 32 or 64; unsupported
-requests skip explicitly. The penultimate argument is dispatch count.
-Repeat with batch=1 for comparison with v0.8. The Python full sweep
-can be lengthy; use --quick --repeats 3 for a smoke and a separate
-output file. See [hardware research section 9](docs/RDNA1-5700XT-RESEARCH.md#9-v09--bandwidth-diagnosis-and-sustained-dispatch).
-No automatic overclock, sensor collection, hardware-counter capture,
-or measured v0.9 hardware speedup is claimed.
-
-
-## v0.9.1 sustained performance and telemetry
-
-See [the endurance and telemetry protocol](docs/ENDURANCE-V091.md)
-for Windows LibreHardwareMonitor WMI setup, 60–300 second GEMM
-tests, sensor alignment, completeness gates, reported v0.9 evidence
-and actual BioGPT CPU/linear-bridge throughput commands.
-
-The new biocompute_endurance executable defaults in the Python
-wrapper to the physical v0.9 winner (variant 2). It retains the old
-GEMM kernels and training defaults. Use tools/endurance_report.py
-with an explicitly matched sensor GPU or --no-telemetry for an
-engineering-only test. Missing telemetry is not a successful physical
-validation. The optional tools/benchmark_biogpt.py benchmarks
-synthetic tokens using a local BioGPT checkout; it does not modify
-BioLLM. No automatic overclock or T4 superiority claim.
-
-
-## v0.9.2 RDNA 1 + RDNA 4 architecture tuning
-
-See [RX 5700 XT / RX 9070 XT architecture and validation protocol](docs/RDNA4-V092.md).
-The new release recognizes the 9070 XT as a target, negotiates core Vulkan
-1.2/1.3 FP16 and subgroup features with extension fallback, reports matrix
-capabilities if available, and retains all previous kernels. Three new
-candidates explore K depth 8/32 and aligned FP32 vector loads.
-The architecture tuner saves driver/device/shader-bound recommendations
-after separate discovery and confirmation runs; it does not automatically
-change production dispatch. The RX 9070 XT is not physically validated.
-Cooperative matrix acceleration is discovery-only, not enabled.
-
-
-## v0.9.3 — Project Apex
-
-See [Apex architecture, build commands and validation protocol](docs/APEX-V093.md).
-54 new precision-specific vector GEMM shaders, correctness-gated tuning
-and cache revalidation, optional device-local memory arena and reusable
-resident forward graph, endurance support for new kernel IDs, and an
-explicit experimental KHR cooperative-matrix executable. RDNA 1 remains
-the reference target; RDNA 4 matrix execution requires compiler and
-driver feature gates and physical correctness validation.
-Legacy training/bridge dispatch remains unchanged. Do not mistake
-software Vulkan validation for measured physical speed or complete
-GPU-resident BioGPT training.
-
-
-## v0.9.3.1 — Apex completion update
-See [completion scope, test commands and hardware gates](docs/APEX-COMPLETION.md).
-Adds 54 ping-pong kernels (108 total precision-specific Apex shaders),
-split-K, portable BF16/FP8, opt-in native low-precision matrix candidates,
-host-asynchronous uploads, profiler evidence import, and resident
-causal transformer block and tiny token LM training prototypes. The
-existing full BioGPT bridge and training defaults remain unchanged.
-
-
-## BioCompute v0.9.4 — Apex Tech V2
-
-Apex Tech is versioned separately from the BioCompute software. This release introduces Apex Tech V2, a native multilayer multihead Sinclair-style FP32 Vulkan runtime, direct-transpose vector GEMM, tied embeddings, dropout, affine normalization, gradient clipping, Sinclair AdamW, token corpus input and native resume checkpoints. The earlier integration bridge remains unchanged.
-
-See [Apex Tech V2 architecture and validation protocol](docs/APEX-TECH-V2.md) for commands, numerical requirements, remaining work and physical hardware gates. Full-scale Sinclair and physical performance are not yet verified.
-
-
-## BioCompute v0.9.4.1 — Native Integration and Control Center V1
-
-Apex Tech remains V2. Adds a functional Windows Control Center, native CLI, Sinclair YAML/BPE integration, optional offline checkpoint weight migration, scheduled training, accumulation, activation recomputation, safe stop/checkpoint, greedy native generation, runtime shape tuning, experimental packed FP16/FP32 GEMMs, allocation caps, compilation cache and hardware inventory/telemetry.
-
-[Installation, architecture and remaining physical validation gates](docs/BIOCOMPUTE-V0941.md). The Windows Control Center workflow packages the UI executable; the local packaging script combines it with a native Windows engine build. Developer preview, not v1.0.
+- [BioCompute v0.9.4.1 — installation and native integration](docs/BIOCOMPUTE-V0941.md)
+- [Apex Tech V2 — architecture and validation](docs/APEX-TECH-V2.md)
+- [Apex v0.9.3.1 — expansion](docs/APEX-COMPLETION.md)
+- [Project Apex v0.9.3](docs/APEX-V093.md)
+- [RDNA architecture tuning v0.9.2](docs/RDNA4-V092.md)
+- [Endurance and telemetry v0.9.1](docs/ENDURANCE-V091.md)
+- [RX 5700 XT research and historical benchmarks](docs/RDNA1-5700XT-RESEARCH.md)
