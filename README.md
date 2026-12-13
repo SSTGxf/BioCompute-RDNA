@@ -1,4 +1,4 @@
-# BioCompute-RDNA v0.9.0
+# BioCompute-RDNA v0.9.1
 
 Private Vulkan AI compute research for AMD RDNA 1, initially targeting the RX 5700 XT and comparing against the Tesla T4. The integration bridge lives here; BioLLM and Yamanaka repositories remain unchanged.
 
@@ -183,3 +183,20 @@ can be lengthy; use --quick --repeats 3 for a smoke and a separate
 output file. See [hardware research section 9](docs/RDNA1-5700XT-RESEARCH.md#9-v09--bandwidth-diagnosis-and-sustained-dispatch).
 No automatic overclock, sensor collection, hardware-counter capture,
 or measured v0.9 hardware speedup is claimed.
+
+
+## v0.9.1 sustained performance and telemetry
+
+See [the endurance and telemetry protocol](docs/ENDURANCE-V091.md)
+for Windows LibreHardwareMonitor WMI setup, 60–300 second GEMM
+tests, sensor alignment, completeness gates, reported v0.9 evidence
+and actual BioGPT CPU/linear-bridge throughput commands.
+
+The new biocompute_endurance executable defaults in the Python
+wrapper to the physical v0.9 winner (variant 2). It retains the old
+GEMM kernels and training defaults. Use tools/endurance_report.py
+with an explicitly matched sensor GPU or --no-telemetry for an
+engineering-only test. Missing telemetry is not a successful physical
+validation. The optional tools/benchmark_biogpt.py benchmarks
+synthetic tokens using a local BioGPT checkout; it does not modify
+BioLLM. No automatic overclock or T4 superiority claim.
