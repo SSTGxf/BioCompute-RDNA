@@ -304,3 +304,31 @@ target_link_libraries(biocompute_apex_lm PRIVATE Vulkan::Vulkan)
 add_dependencies(biocompute_apex_lm engine_shaders tuned_shaders stream_shaders arch_shaders apex_back_shaders apex_token_shaders)
 add_test(NAME apex_lm_resident COMMAND biocompute_apex_lm 5 4 "${CMAKE_CURRENT_BINARY_DIR}" 0)
 set_tests_properties(apex_lm_resident PROPERTIES TIMEOUT 120)
+
+add_executable(biocompute_apex_matrix_low src/apex_matrix_low.cpp)
+target_link_libraries(biocompute_apex_matrix_low PRIVATE Vulkan::Vulkan)
+add_dependencies(biocompute_apex_matrix_low engine_shaders)
+foreach(FORMAT 1 2)
+  foreach(DEPTH 16 32)
+    foreach(WAVE 32 64)
+      set(NAME apex_matrix_low_f${FORMAT}_d${DEPTH}_w${WAVE})
+      execute_process(COMMAND "${Vulkan_GLSLC_EXECUTABLE}" --target-env=vulkan1.2 -DFORMAT=${FORMAT} -DDEPTH=${DEPTH} -DWAVE=${WAVE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_matrix_low.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/matrix_low_probe.spv"
+        RESULT_VARIABLE MATRIX_LOW_PROBE OUTPUT_QUIET ERROR_QUIET)
+      file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/matrix_low_probe.spv")
+      if(MATRIX_LOW_PROBE EQUAL 0)
+        add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${NAME}.spv"
+          COMMAND Vulkan::glslc --target-env=vulkan1.2 -O -DFORMAT=${FORMAT} -DDEPTH=${DEPTH} -DWAVE=${WAVE}
+          "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_matrix_low.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/${NAME}.spv"
+          DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_matrix_low.comp" VERBATIM)
+        add_custom_target(${NAME} ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/${NAME}.spv")
+        add_dependencies(biocompute_apex_matrix_low ${NAME})
+      else()
+        file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/${NAME}.spv")
+        message(STATUS "${NAME}: compiler unavailable")
+      endif()
+    endforeach()
+  endforeach()
+endforeach()
+add_test(NAME apex_matrix_low_invalid COMMAND biocompute_apex_matrix_low fp8 17 16 32 "${CMAKE_CURRENT_BINARY_DIR}" 0 32 32 3)
+set_tests_properties(apex_matrix_low_invalid PROPERTIES WILL_FAIL TRUE)
