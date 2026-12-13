@@ -1,0 +1,31 @@
+#version 450
+#ifndef REDUCE
+#define REDUCE 0
+#endif
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,set=0,binding=0) readonly buffer A { float a[]; };
+layout(std430,set=0,binding=1) readonly buffer B { float b[]; };
+layout(std430,set=0,binding=2) writeonly buffer C { float c[]; };
+layout(std430,set=0,binding=3) readonly buffer D { float d[]; };
+layout(push_constant) uniform Params { uint m,n,k,flags; } p;
+// flags: split count low 8 bits; reduce epilogue bits 8/9.
+void main(){
+    uint splits=p.flags&255u;
+#if REDUCE
+    uint col=gl_GlobalInvocationID.x,row=gl_GlobalInvocationID.y;
+    if(row>=p.m||col>=p.n)return;
+    uint i=row*p.n+col;float sum=0;
+    for(uint s=0u;s<splits;++s)sum+=a[s*p.m*p.n+i];
+    if((p.flags&256u)!=0u)sum+=d[col];
+    if((p.flags&512u)!=0u)sum=max(sum,0.0);
+    c[i]=sum;
+#else
+    uint tiles=(p.m+7u)/8u,slice=gl_WorkGroupID.y/tiles;
+    uint row=(gl_WorkGroupID.y%tiles)*8u+gl_LocalInvocationID.y,col=gl_GlobalInvocationID.x;
+    if(row>=p.m||col>=p.n||slice>=splits)return;
+    uint begin=p.k*slice/splits,end=p.k*(slice+1u)/splits;
+    float sum=0;
+    for(uint j=begin;j<end;++j)sum=fma(a[row*p.k+j],b[j*p.n+col],sum);
+    c[(slice*p.m+row)*p.n+col]=sum;
+#endif
+}
