@@ -1,0 +1,21 @@
+name: BioCompute Control Center Windows
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Package Control Center V1
+        shell: pwsh
+        run: ./tools/build_control_center.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BioCompute-Control-Center-v0.9.4.1
+          path: dist/BioCompute-Control-Center.exe
+          if-no-files-found: error
