@@ -31,7 +31,7 @@ class Engine{
     VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
     VkDescriptorPool dp{};std::array<VkPipeline,136> pipes{};std::vector<Buf> bufs;
     VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false;bool matrixEnabled=false;U matrixFormat=0,matrixDepth=16;bool useArena=false;std::vector<ArenaBlock> arenas;std::array<AsyncSlot,2> asyncSlots{};U asyncIndex{};
-    U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{};
+    U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{},allocationLimit=std::numeric_limits<VkDeviceSize>::max();
 public:
     Engine()=default;Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
     ~Engine(){if(dev){vkDeviceWaitIdle(dev);
@@ -48,7 +48,7 @@ public:
         for(auto& block:arenas)if(block.memory)vkFreeMemory(dev,block.memory,nullptr);
         vkDestroyDevice(dev,nullptr);}if(instance)vkDestroyInstance(instance,nullptr);}
     void init(U idx,const std::filesystem::path& dir,VkDeviceSize staging,bool tuned=false,U requestedSubgroup=0,bool enableMatrix=false,U requestedFormat=0,U requestedDepth=16){
-        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.4";
+        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.4.1";
         U loader=VK_API_VERSION_1_0;
         auto enumerateVersion=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(vkGetInstanceProcAddr(VK_NULL_HANDLE,"vkEnumerateInstanceVersion"));
         if(enumerateVersion)ck(enumerateVersion(&loader),"instance version");
@@ -307,6 +307,8 @@ public:
     uint64_t v2Allocated()const{return allocated;}
     uint64_t v2BufferBytes(size_t id)const{return bufs.at(id).size;}
     void setArena(bool on){useArena=on;}
+    void setAllocationLimit(uint64_t bytes){req(bytes>=allocated,"Allocation budget below committed bytes");allocationLimit=bytes;}
+    U v2Groups(uint64_t count,U group=64)const{return U(std::min<uint64_t>({(count+group-1)/group,4096,prop.limits.maxComputeWorkGroupCount[0]}));}
     void setDescriptorReuse(bool on){reuseDescriptors=on;}
     size_t alloc(VkDeviceSize size,bool host=false){
         req(size>0&&size%4==0&&(host||size<=prop.limits.maxStorageBufferRange),"Invalid buffer size");
@@ -334,7 +336,7 @@ public:
                     auto start=(block.used+mr.alignment-1)/mr.alignment*mr.alignment;
                     if(start<=block.size&&mr.size<=block.size-start){chosen=&block;offset=start;break;}
                 }
-                if(!chosen&&arenas.size()<16&&blockBytes<=mem.memoryHeaps[mem.memoryTypes[type].heapIndex].size){
+                if(!chosen&&arenas.size()<128&&blockBytes<=allocationLimit-allocated&&blockBytes<=mem.memoryHeaps[mem.memoryTypes[type].heapIndex].size){
                     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ai.allocationSize=blockBytes;ai.memoryTypeIndex=type;
                     VkDeviceMemory memory{};
                     if(vkAllocateMemory(dev,&ai,nullptr,&memory)==VK_SUCCESS){
@@ -348,7 +350,7 @@ public:
             VkMemoryDedicatedAllocateInfo dai{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};dai.buffer=b.b;
             VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ma.allocationSize=mr.size;ma.memoryTypeIndex=type;
             if(dedicated.requiresDedicatedAllocation||dedicated.prefersDedicatedAllocation)ma.pNext=&dai;
-            ck(vkAllocateMemory(dev,&ma,nullptr,&b.m),"memory");allocated+=mr.size;offset=0;
+            req(mr.size<=allocationLimit-allocated,"Configured allocation budget exceeded");ck(vkAllocateMemory(dev,&ma,nullptr,&b.m),"memory");allocated+=mr.size;offset=0;
         }
         ck(vkBindBufferMemory(dev,b.b,b.m,offset),"bind");
         if(host)ck(vkMapMemory(dev,b.m,0,size,0,&b.map),"map staging");
