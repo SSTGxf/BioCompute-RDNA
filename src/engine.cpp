@@ -29,10 +29,10 @@ static_assert(sizeof(P)==16);
 class Engine{
     VkInstance instance{};VkDevice dev{};VkQueue queue{};VkPhysicalDeviceProperties prop{};
     VkPhysicalDeviceMemoryProperties mem{};VkCommandPool pool{};VkCommandBuffer cmd{};
-    VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
-    VkDescriptorPool dp{};std::array<VkPipeline,149> pipes{};std::vector<Buf> bufs;
+    VkFence fence{};VkQueryPool query{},kernelQuery{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
+    VkDescriptorPool dp{};std::array<VkPipeline,152> pipes{};std::vector<Buf> bufs;
     VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false,persistentDescriptors=false;uint64_t descriptorHits=0,descriptorAllocations=0;U descriptorCapacity=256;bool graphDescriptors=false;std::map<uint64_t,VkCommandBuffer> graphs;uint64_t graphRecords=0,graphReplays=0;bool matrixEnabled=false;U matrixFormat=0,matrixDepth=16;bool useArena=false;std::vector<ArenaBlock> arenas;std::array<AsyncSlot,2> asyncSlots{};U asyncIndex{};
-    uint64_t syncSubmissions=0,gpuSamples=0; double syncWallMs=0,gpuWallMs=0;bool profileGpu=false;
+    uint64_t syncSubmissions=0,gpuSamples=0; double syncWallMs=0,gpuWallMs=0;bool profileGpu=false,profileKernels=false;std::vector<U> kernelTrace;std::map<U,std::pair<uint64_t,double>> kernelTotals;
     U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{},allocationLimit=std::numeric_limits<VkDeviceSize>::max();std::filesystem::path cachePath;
 public:
     Engine()=default;Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
@@ -43,7 +43,7 @@ public:
         if(pipelineCache)vkDestroyPipelineCache(dev,pipelineCache,nullptr);
         if(pl)vkDestroyPipelineLayout(dev,pl,nullptr);
         if(dsl)vkDestroyDescriptorSetLayout(dev,dsl,nullptr);
-        if(query)vkDestroyQueryPool(dev,query,nullptr);
+        if(query)vkDestroyQueryPool(dev,query,nullptr);if(kernelQuery)vkDestroyQueryPool(dev,kernelQuery,nullptr);
         if(fence)vkDestroyFence(dev,fence,nullptr);
         for(auto& slot:asyncSlots)if(slot.fence)vkDestroyFence(dev,slot.fence,nullptr);
         for(auto& t:bufs){if(t.map)vkUnmapMemory(dev,t.m);if(t.b)vkDestroyBuffer(dev,t.b,nullptr);if(t.m&&!t.pooled)vkFreeMemory(dev,t.m,nullptr);}
@@ -349,6 +349,13 @@ public:
     uint64_t descriptorHitCount()const{return descriptorHits;}
     uint64_t descriptorAllocationCount()const{return descriptorAllocations;}
     void setGpuProfiling(bool enabled){profileGpu=enabled&&query;}
+    void setKernelProfiling(bool enabled){
+        profileKernels=enabled&&bits;if(profileKernels&&!kernelQuery){VkQueryPoolCreateInfo qp{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};qp.queryType=VK_QUERY_TYPE_TIMESTAMP;qp.queryCount=2048;ck(vkCreateQueryPool(dev,&qp,nullptr,&kernelQuery),"kernel timestamp pool");}
+        if(enabled)std::cout<<"kernel_profiling_active="<<profileKernels<<"\n";
+    }
+    void kernelReport()const{for(const auto& x:kernelTotals)std::cout<<"kernel_profile_id="<<x.first<<" dispatches="<<x.second.first<<" gpu_ms="<<x.second.second<<"\n";}
+    bool supportsV22Ping()const{return supportsV22Gemm()&&prop.limits.maxComputeSharedMemorySize>=12672;}
+    uint64_t maxStorageBytes()const{return prop.limits.maxStorageBufferRange;}
     uint64_t gpuSampleCount()const{return gpuSamples;}
     double gpuElapsedMs()const{return gpuWallMs;}
     std::string tuningIdentity()const{std::ostringstream s;s<<prop.vendorID<<':'<<prop.deviceID<<':'<<prop.driverVersion<<':'<<prop.apiVersion;for(auto b:prop.pipelineCacheUUID)s<<':'<<unsigned(b);return s.str();}
@@ -401,7 +408,7 @@ public:
     }
     size_t floats(size_t n){return alloc(VkDeviceSize(n)*4);}
     void begin(){ck(vkResetCommandBuffer(cmd,0),"reset command");
-        if(!graphDescriptors&&(!persistentDescriptors||descriptors.size()>descriptorCapacity-256)){descriptors.clear();ck(vkResetDescriptorPool(dev,dp,0),"reset descriptors");}VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};ck(vkBeginCommandBuffer(cmd,&bi),"begin");if(profileGpu)startTime();}
+        if(!graphDescriptors&&(!persistentDescriptors||descriptors.size()>descriptorCapacity-256)){descriptors.clear();ck(vkResetDescriptorPool(dev,dp,0),"reset descriptors");}VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};ck(vkBeginCommandBuffer(cmd,&bi),"begin");if(profileGpu)startTime();if(profileKernels){kernelTrace.clear();vkCmdResetQueryPool(cmd,kernelQuery,0,2048);}}
     void barrier(VkPipelineStageFlags src=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VkPipelineStageFlags dst=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VkAccessFlags sa=VK_ACCESS_MEMORY_WRITE_BIT,VkAccessFlags da=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT){
         VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};b.srcAccessMask=sa;b.dstAccessMask=da;vkCmdPipelineBarrier(cmd,src,dst,0,1,&b,0,nullptr,0,nullptr);}
     void computeBarrier(){barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_SHADER_READ_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT);}
@@ -414,12 +421,14 @@ public:
     void endTime(){if(query)vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,query,1);}
     std::array<double,2> submit(bool timed=false){
         if(profileGpu)endTime();ck(vkEndCommandBuffer(cmd),"end");auto result=replay(timed||profileGpu);
-        if(profileGpu&&result[1]>=0){++gpuSamples;gpuWallMs+=result[1];}return result;
+        if(profileGpu&&result[1]>=0){++gpuSamples;gpuWallMs+=result[1];}
+        if(profileKernels&&!kernelTrace.empty()){std::vector<uint64_t> ts(kernelTrace.size()*2);ck(vkGetQueryPoolResults(dev,kernelQuery,0,U(ts.size()),ts.size()*8,ts.data(),8,VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT),"kernel query result");for(size_t i=0;i<kernelTrace.size();++i){uint64_t d=ts[2*i+1]-ts[2*i];if(bits<64)d&=(uint64_t(1)<<bits)-1;auto& s=kernelTotals[kernelTrace[i]];++s.first;s.second+=double(d)*prop.limits.timestampPeriod/1e6;}}
+        return result;
     }
     uint64_t graphRecordCount()const{return graphRecords;}
     uint64_t graphReplayCount()const{return graphReplays;}
     void runGraph(uint64_t key,const std::function<void()>& record){
-        req(graphDescriptors&&reuseDescriptors&&!profileGpu,"Graph mode requires pinned descriptors and no profiling");
+        req(graphDescriptors&&reuseDescriptors&&!profileGpu&&!profileKernels,"Graph mode requires pinned descriptors and no profiling");
         VkCommandBuffer normal=cmd;auto it=graphs.find(key);
         try{
             if(it==graphs.end()){
@@ -522,7 +531,7 @@ public:
         std::array<VkDescriptorBufferInfo,4> infos{};std::array<VkWriteDescriptorSet,4> writes{};
         for(U i=0;i<4;++i){auto& b=bufs.at(ids[i]);infos[i]={b.b,0,b.size};writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=ds;writes[i].dstBinding=i;writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[i].pBufferInfo=&infos[i];}
         vkUpdateDescriptorSets(dev,4,writes.data(),0,nullptr);if(reuseDescriptors)descriptors.emplace(ids,ds);}
-        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipes[kernel]);vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pl,0,1,&ds,0,nullptr);vkCmdPushConstants(cmd,pl,VK_SHADER_STAGE_COMPUTE_BIT,0,16,&p);P zero{};vkCmdPushConstants(cmd,pl,VK_SHADER_STAGE_COMPUTE_BIT,16,16,extra?extra:&zero);vkCmdDispatch(cmd,x,y,1);
+        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipes[kernel]);vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pl,0,1,&ds,0,nullptr);vkCmdPushConstants(cmd,pl,VK_SHADER_STAGE_COMPUTE_BIT,0,16,&p);P zero{};vkCmdPushConstants(cmd,pl,VK_SHADER_STAGE_COMPUTE_BIT,16,16,extra?extra:&zero);if(profileKernels){req(kernelTrace.size()<1024,"Kernel timestamp capacity");U idx=U(kernelTrace.size()*2);barrier();vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,kernelQuery,idx);vkCmdDispatch(cmd,x,y,1);barrier();vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,kernelQuery,idx+1);kernelTrace.push_back(kernel);}else vkCmdDispatch(cmd,x,y,1);
     }
     void gemm(size_t a,size_t b,size_t c,size_t bias,U m,U n,U k,U flags,bool native=false,U variant=0){
         req(!native||(nativeHalf&&(flags&1)),"Native FP16 unavailable");

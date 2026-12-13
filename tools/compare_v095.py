@@ -43,7 +43,7 @@ def main():
         p.error("Invalid repeat, step or validation tolerance")
     cfg=Settings(**json.loads(a.settings.read_text(encoding="utf-8")))
     cfg.steps=a.steps
-    cfg.profile_gpu=False
+    cfg.profile_gpu=False;cfg.profile_kernels=False
     if a.v22_experiment:
         if a.control_build or a.matrix_experiment or cfg.rdna4 or cfg.matrix:p.error('V2.2 experiment requires same build and non-RDNA4 profile')
         cfg.fast_path=True;cfg.v22=a.v22_experiment!='checkpoint';cfg.async_checkpoint=a.v22_experiment in ('checkpoint','both','full');cfg.deep_v22=a.v22_experiment in ('deep','graph','full');cfg.graph_replay=a.v22_experiment in ('graph','full')
@@ -72,7 +72,7 @@ def main():
         cmd=train_command(s,a.train,a.val,checkpoint,options,initial=a.initial)
         if old:
             options.write_text("".join(line for line in options.read_text().splitlines(keepends=True)
-                                       if not line.startswith(("fast_path=","profile_gpu=","fused_qkv=","native_half=","rdna4=","matrix=","matrix_wave=","v22=","async_checkpoint=","deep_v22=","graph_replay="))),encoding="utf-8")
+                                       if not line.startswith(("fast_path=","profile_gpu=","fused_qkv=","native_half=","rdna4=","matrix=","matrix_wave=","v22=","async_checkpoint=","deep_v22=","graph_replay=","profile_kernels="))),encoding="utf-8")
         start=time.perf_counter()
         with (out/(label+".log")).open("w",encoding="utf-8") as log:
             result=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT)

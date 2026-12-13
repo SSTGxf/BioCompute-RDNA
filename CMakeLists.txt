@@ -333,7 +333,7 @@ endforeach()
 add_test(NAME apex_matrix_low_invalid COMMAND biocompute_apex_matrix_low fp8 17 16 32 "${CMAKE_CURRENT_BINARY_DIR}" 0 32 32 3)
 set_tests_properties(apex_matrix_low_invalid PROPERTIES WILL_FAIL TRUE)
 
-foreach(SHADER apex_v2_gemm apex_v2_ops apex_v2_attention apex_v2_vector apex_v2_half apex_v21_attention apex_v21_gemm64 apex_v21_qkv_split apex_v21_native_half apex_v21_attention_value apex_v22_norm_grad apex_v22_qkv_join apex_v22_gemm32x64 apex_v22_gemm64x64 apex_v22_softmax_dropout apex_v22_bias_grad apex_v22_attention_value)
+foreach(SHADER apex_v2_gemm apex_v2_ops apex_v2_attention apex_v2_vector apex_v2_half apex_v21_attention apex_v21_gemm64 apex_v21_qkv_split apex_v21_native_half apex_v21_attention_value apex_v22_norm_grad apex_v22_qkv_join apex_v22_gemm32x64 apex_v22_gemm64x64 apex_v22_softmax_dropout apex_v22_bias_grad apex_v22_attention_value apex_v22_gemm_ping apex_v22_gemm_split apex_v22_split_reduce)
   add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv"
     COMMAND Vulkan::glslc --target-env=vulkan1.1 -O "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}.comp" VERBATIM)
@@ -369,3 +369,9 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME rdna4_options COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rdna4_options.py" "$<TARGET_FILE:biocompute_apex_v2>" "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(rdna4_options PROPERTIES TIMEOUT 120)
 endif()
+
+add_executable(biocompute_v22_kernel_test tests/test_v22_kernels.cpp)
+target_link_libraries(biocompute_v22_kernel_test PRIVATE Vulkan::Vulkan)
+add_dependencies(biocompute_v22_kernel_test engine_shaders tuned_shaders stream_shaders arch_shaders apex_v2_shaders apex_shaders apex_ping_shaders)
+add_test(NAME v22_gemm_candidates COMMAND biocompute_v22_kernel_test "${CMAKE_CURRENT_BINARY_DIR}")
+set_tests_properties(v22_gemm_candidates PROPERTIES TIMEOUT 120)

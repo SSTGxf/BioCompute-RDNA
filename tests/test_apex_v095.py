@@ -95,6 +95,11 @@ def main():
         assert field(graph_log,"profile_sync_submissions")<field(deep_log,"profile_sync_submissions")
         resumed_graph,_=run("resumed_graph",True,resume=root/"graph.bin.step1",extra="v22=1\ndeep_v22=1\ngraph_replay=1\n")
         compare(graph,resumed_graph)
+        deep_tuned,_=run("deep_tuned",True,extra="v22=1\ndeep_v22=1\nautotune=1\n")
+        compare(deep,deep_tuned)
+        kp,kplog=run("kernel_profile",True,extra="v22=1\ndeep_v22=1\nprofile_kernels=1\n")
+        compare(deep,kp)
+        if field(kplog,"kernel_profiling_active"):assert "kernel_profile_id=" in kplog
     print("Apex v0.9.5 and v0.9.6 fast path PASS")
 
 if __name__=="__main__":main()
