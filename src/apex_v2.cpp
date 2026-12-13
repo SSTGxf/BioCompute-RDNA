@@ -1,7 +1,7 @@
 #define BIOCOMPUTE_NO_MAIN
 #include "engine.cpp"
 struct Options {
-    U accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; bool pooled=true,optimized=true; uint64_t budget=0; std::string initial,stop;
+    U accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; bool pooled=true,optimized=true,recompute=false; uint64_t budget=0; std::string initial,stop;
 };
 struct Param {
     size_t w,next,g,state; U count; std::string name; size_t acc=0,accNext=0;
@@ -64,9 +64,14 @@ struct Runtime {
             x.g2=weight(n+"ln2.weight",D,true);x.bn2=weight(n+"ln2.bias",D,false,true);
             x.w1=weight(n+"mlp.0.weight",H*D);x.b1=weight(n+"mlp.0.bias",H,false,true);
             x.w2=weight(n+"mlp.2.weight",D*H);x.b2=weight(n+"mlp.2.bias",D,false,true);
-            x.x=tensor(R*D);x.n1=tensor(R*D);x.a1=tensor(R*D);x.Q=tensor(R*D);x.K=tensor(R*D);x.V=tensor(R*D);
-            x.P=tensor(P);x.PD=tensor(P);x.C=tensor(R*D);x.R=tensor(R*D);x.n2=tensor(R*D);x.a2=tensor(R*D);
-            x.Z=tensor(R*H);x.H=tensor(R*H);x.out=tensor(R*D);layers.push_back(x);
+            x.x=tensor(R*D);
+            if(options.recompute&&i>0){
+                const auto& a=layers[0];x.n1=a.n1;x.a1=a.a1;x.Q=a.Q;x.K=a.K;x.V=a.V;x.P=a.P;x.PD=a.PD;x.C=a.C;x.R=a.R;x.n2=a.n2;x.a2=a.a2;x.Z=a.Z;x.H=a.H;x.out=a.out;
+            }else{
+                x.n1=tensor(R*D);x.a1=tensor(R*D);x.Q=tensor(R*D);x.K=tensor(R*D);x.V=tensor(R*D);
+                x.P=tensor(P);x.PD=tensor(P);x.C=tensor(R*D);x.R=tensor(R*D);x.n2=tensor(R*D);x.a2=tensor(R*D);
+                x.Z=tensor(R*H);x.H=tensor(R*H);x.out=tensor(R*D);
+            }layers.push_back(x);
         }
         fg=weight("ln_f.weight",D,true);fb=weight("ln_f.bias",D,false,true);
         X=tensor(R*D);N=tensor(R*D);F=tensor(R*D);logits=tensor(R*V);losses=tensor(R);tokens=tensor(R);targets=tensor(R);
@@ -84,9 +89,7 @@ struct Runtime {
         for(auto* a:{&x,&y})for(float v:*a)req(std::isfinite(v)&&v>=0&&v<V&&v==std::floor(v),"Invalid token");
         e.upload(tokens,x);e.upload(targets,y);
     }
-    void forward(U step){
-        e.begin();op(7,w(emb),tokens,X,w(pos),R,D,T,R);mask(X,layers[0].x,R*D,key(step,L,0));e.submit();
-        for(U i=0;i<L;++i){
+    void forwardBlock(U step,U i,bool propagate){
             auto& x=layers[i];e.begin();norm(x.x,x.n1,x.a1,x.g1,x.bn1);
             mm(x.a1,w(x.q),x.Q,R,D,D,2);mm(x.a1,w(x.k),x.K,R,D,D,2);mm(x.a1,w(x.v),x.V,R,D,D,2);
             att(0,x.Q,x.K,scores);att(1,scores,dummy,x.P);mask(x.P,x.PD,P,key(step,i,1));att(2,x.PD,x.V,x.C);
@@ -94,8 +97,11 @@ struct Runtime {
             norm(x.R,x.n2,x.a2,x.g2,x.bn2);mm(x.a2,w(x.w1),x.Z,R,H,D,6,w(x.b1));
             op(3,x.Z,dummy,x.H,dummy,R,H,0,R);mm(x.H,w(x.w2),ff,R,D,H,6,w(x.b2));
             mask(ff,tmp,R*D,key(step,i,3));add(x.R,tmp,x.out,R,D);
-            if(i+1<L)copy(x.out,layers[i+1].x);e.submit();
-        }
+        if(propagate&&i+1<L)copy(x.out,layers[i+1].x);e.submit();
+    }
+    void forward(U step){
+        e.begin();op(7,w(emb),tokens,X,w(pos),R,D,T,R);mask(X,layers[0].x,R*D,key(step,L,0));e.submit();
+        for(U i=0;i<L;++i)forwardBlock(step,i,true);
         e.begin();norm(layers.back().out,N,F,fg,fb);mm(F,w(emb),logits,R,V,D,2);
         op(6,logits,targets,dy,losses,R,V,0,R);e.submit();
     }
@@ -105,7 +111,7 @@ struct Runtime {
         normBack(layers.back().out,N,dn,dx0,fg,fb);e.submit();
         size_t upstream=dx0,downstream=dx1;
         for(U j=L;j>0;--j){
-            U i=j-1;auto& x=layers[i];e.begin();
+            U i=j-1;if(options.recompute)forwardBlock(step,i,false);auto& x=layers[i];e.begin();
             mask(upstream,go,R*D,key(step,i,3));mm(go,x.H,g(x.w2),D,H,R,1);biasGrad(go,x.b2,D);
             mm(go,w(x.w2),dh,R,H,D);op(4,x.Z,dh,dz,dummy,R,H,0,R);
             mm(dz,x.a2,g(x.w1),H,D,R,1);biasGrad(dz,x.b1,H);mm(dz,w(x.w1),dn,R,D,H);
@@ -193,7 +199,7 @@ static Options readOptions(const char* path){
     Options o;std::ifstream f(path);req(bool(f),"Options open");std::string line;std::map<std::string,bool> seen;
     while(std::getline(f,line)){if(line.empty()||line[0]=='#')continue;auto at=line.find('=');req(at!=std::string::npos,"Options syntax");auto k=line.substr(0,at),v=line.substr(at+1);req(!seen[k],"Duplicate option");seen[k]=true;
         auto u=[&](U max){return parse(v.c_str(),max);};auto fl=[&](){size_t end=0;float x=std::stof(v,&end);req(end==v.size()&&std::isfinite(x),"Invalid option number");return x;};
-        if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else throw std::runtime_error("Unknown option: "+k);
+        if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else throw std::runtime_error("Unknown option: "+k);
     }req(o.accumulation&&o.warmup<=o.schedule&&o.minLR>=0&&o.decay>=0&&o.decay<=1&&o.clip>0,"Invalid options");return o;
 }
 int main(int argc,char** argv){try{
