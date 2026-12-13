@@ -54,7 +54,7 @@ def run(exe,shader,b,t,d,h,l,v,steps):
             a=torch.tensor(struct.unpack_from("<"+"f"*n,data,offset)).reshape(shape)
             offset+=n*4
             return a
-        opt=torch.optim.AdamW(model.parameters(),lr=.001)
+        opt=torch.optim.AdamW(model.parameters(),lr=.001,betas=(.9,.95))
         for i in range(steps):
             opt.zero_grad();logits=model(x);loss=F.cross_entropy(logits.reshape(-1,v),y.reshape(-1));loss.backward()
             if i==0:
