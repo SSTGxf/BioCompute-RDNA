@@ -22,7 +22,7 @@ static Vec roundedReference(const Vec& a,const Vec& b,const Vec& bias,U m,U n,U 
 struct Candidate{int id;std::vector<double> gpu,wall;};
 static double percentile(std::vector<double> x,double p){std::sort(x.begin(),x.end());double i=p*(x.size()-1);size_t l=size_t(i);return x[l]+(x[std::min(l+1,x.size()-1)]-x[l])*(i-l);}
 int main(int argc,char** argv){try{
-    req(argc==11||argc==12,"Usage: biocompute_apex fp32|packed|native|native-rounded M N K shader_dir device_index auto|baseline|config_0_to_17 repeats batch plain|bias|relu [seed]");
+    req(argc==11||argc==12,"Usage: biocompute_apex fp32|packed|native|native-rounded M N K shader_dir device_index auto|baseline|config_0_to_35 repeats batch plain|bias|relu [seed]");
     std::string mode=argv[1],choice=argv[7],ep=argv[10];
     req(mode=="fp32"||mode=="packed"||mode=="native"||mode=="native-rounded","Invalid precision");
     req(ep=="plain"||ep=="bias"||ep=="relu","Invalid epilogue");
@@ -32,7 +32,7 @@ int main(int argc,char** argv){try{
     U prec=mode=="fp32"?0u:mode=="packed"?1u:2u,align=prec?8u:4u;
     bool native=prec==2,rounded=mode=="native-rounded";
     bool aligned=n%align==0&&k%align==0;
-    int only=choice=="auto"?-2:choice=="baseline"?-1:int(parse(argv[7],17));
+    int only=choice=="auto"?-2:choice=="baseline"?-1:int(parse(argv[7],35));
     req(only<0||aligned,"Apex configuration requires aligned strides");
     U flags=(prec?1u:0u)|(ep=="bias"?2u:ep=="relu"?6u:0u);
     size_t ac=size_t(m)*k,bc=size_t(k)*n,cc=size_t(m)*n;
@@ -50,7 +50,7 @@ int main(int argc,char** argv){try{
     U baseline=(!prec&&aligned&&e.hasVariant(6))?6u:e.hasVariant(2,native)?2u:0u;
     std::vector<Candidate> candidates;
     if(only<0)candidates.push_back({-1,{},{}});
-    if(aligned&&only!=-1)for(U i=0;i<18;++i)if(only==-2||only==int(i)){
+    if(aligned&&only!=-1)for(U i=0;i<36;++i)if(only==-2||only==int(i)){
         if(e.loadApex(argv[5],i,prec))candidates.push_back({int(i),{},{}});
         else std::cout<<"unavailable_config="<<i<<"\n";
     }
@@ -77,7 +77,7 @@ int main(int argc,char** argv){try{
         if(q.id==-1)base=med;if(med<best){best=med;winner=q.id;}
         std::cout<<"apex_config="<<q.id<<" median_ms="<<med<<" p10_ms="<<percentile(t,.1)<<" p90_ms="<<percentile(t,.9)
                  <<" submit_median_ms="<<median(q.wall)<<" effective_GFLOPS="<<2.*m*n*k/(med*1e6);
-        if(q.id>=0)std::cout<<" depth="<<(8u<<(q.id/6))<<" workgroup="<<(32u<<((q.id/2)%3))<<" swizzle="<<(q.id%2);
+        if(q.id>=0)std::cout<<" depth="<<(8u<<((q.id%18)/6))<<" workgroup="<<(32u<<(((q.id%18)/2)%3))<<" swizzle="<<(q.id%2)<<" pingpong="<<(q.id>=18);
         std::cout<<"\n";
     }
     if(base>0&&base<=best*1.03){winner=-1;best=base;}
