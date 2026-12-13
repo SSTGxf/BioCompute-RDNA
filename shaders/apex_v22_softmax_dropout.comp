@@ -1,0 +1,25 @@
+#version 450
+layout(local_size_x=64) in;
+layout(std430,set=0,binding=0) readonly buffer A{float a[];};
+layout(std430,set=0,binding=1) readonly buffer B{float b[];};
+layout(std430,set=0,binding=2) writeonly buffer C{float c[];};
+layout(std430,set=0,binding=3) buffer D{float d[];};
+layout(push_constant) uniform Params{uint m,n,k,flags;}p;
+shared float sh[64];
+uint hash32(uint x){x^=x>>16u;x*=0x7feb352du;x^=x>>15u;x*=0x846ca68bu;return x^(x>>16u);}
+float reduce(float x,bool maximum){uint l=gl_LocalInvocationID.x;sh[l]=x;barrier();for(uint s=32u;s>0u;s>>=1u){if(l<s)sh[l]=maximum?max(sh[l],sh[l+s]):sh[l]+sh[l+s];barrier();}float v=sh[0];barrier();return v;}
+float mask(float v,uint index,uint key,float prob){float u=float(hash32(index^key)>>8u)*(1.0/16777216.0);return prob==0.0?v:(u<prob?0.0:v/(1.0-prob));}
+void main(){
+ uint g=gl_WorkGroupID.x,l=gl_LocalInvocationID.x,row=g%p.m,off=g*p.m;
+ bool back=p.flags==1u;float prob=back?d[1]:b[1];uint key=p.k^((uint(back?d[0]:b[0])+1u)*0x9e3779b9u);
+ float s=0;
+ if(!back){
+  float mx=-3.402823e38;
+  for(uint j=l;j<=row;j+=64u)mx=max(mx,a[off+j]);mx=reduce(mx,true);
+  for(uint j=l;j<=row;j+=64u)s+=exp(a[off+j]-mx);s=reduce(s,false);
+  for(uint j=l;j<p.m;j+=64u){uint i=off+j;float v=j<=row?exp(a[i]-mx)/s:0.0;c[i]=v;d[i]=mask(v,i,key,prob);}
+ }else{
+  for(uint j=l;j<=row;j+=64u){uint i=off+j;s+=a[i]*mask(b[i],i,key,prob);}s=reduce(s,false);
+  for(uint j=l;j<p.m;j+=64u){uint i=off+j;c[i]=j<=row?a[i]*(mask(b[i],i,key,prob)-s)*inversesqrt(float(p.n)):0.0;}
+ }
+}

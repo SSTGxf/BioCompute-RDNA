@@ -35,7 +35,7 @@ def main():
     p.add_argument("--validation-delta",type=float,default=.05)
     p.add_argument("--initial",default="")
     p.add_argument("--repeats",type=int,default=1)
-    p.add_argument("--v22-experiment",choices=("backward","checkpoint","both"),help="Compare V2.2 switches against V2.1 fast path, using the same build and precision")
+    p.add_argument("--v22-experiment",choices=("backward","checkpoint","both","deep","graph","full"),help="Compare V2.2 switches against V2.1 fast path, using the same build and precision")
     p.add_argument("--stock-attested",action="store_true",help="Operator attests factory clocks and power limit; not independently verified")
     p.add_argument("--matrix-experiment",action="store_true",help="Compare packed FP32 accumulation with experimental cooperative matrices; not a matched arithmetic benchmark")
     a=p.parse_args()
@@ -46,7 +46,7 @@ def main():
     cfg.profile_gpu=False
     if a.v22_experiment:
         if a.control_build or a.matrix_experiment or cfg.rdna4 or cfg.matrix:p.error('V2.2 experiment requires same build and non-RDNA4 profile')
-        cfg.fast_path=True;cfg.v22=a.v22_experiment in ('backward','both');cfg.async_checkpoint=a.v22_experiment in ('checkpoint','both')
+        cfg.fast_path=True;cfg.v22=a.v22_experiment!='checkpoint';cfg.async_checkpoint=a.v22_experiment in ('checkpoint','both','full');cfg.deep_v22=a.v22_experiment in ('deep','graph','full');cfg.graph_replay=a.v22_experiment in ('graph','full')
     cfg.validate()
     if cfg.matrix!=a.matrix_experiment or (a.matrix_experiment and a.control_build):p.error("Matrix experiment requires matrix settings, explicit flag and same-build control")
     out=a.out.resolve();out.mkdir(parents=True,exist_ok=False)
@@ -58,6 +58,8 @@ def main():
         s=Settings(**asdict(cfg));s.build=str(build.resolve());s.fast_path=fast or bool(a.v22_experiment)
         s.v22=cfg.v22 and fast
         s.async_checkpoint=cfg.async_checkpoint and fast
+        s.deep_v22=cfg.deep_v22 and fast
+        s.graph_replay=cfg.graph_replay and fast
         s.fused_qkv=cfg.fused_qkv and s.fast_path
         s.rdna4=cfg.rdna4 and fast
         s.matrix=cfg.matrix and fast
@@ -70,13 +72,13 @@ def main():
         cmd=train_command(s,a.train,a.val,checkpoint,options,initial=a.initial)
         if old:
             options.write_text("".join(line for line in options.read_text().splitlines(keepends=True)
-                                       if not line.startswith(("fast_path=","profile_gpu=","fused_qkv=","native_half=","rdna4=","matrix=","matrix_wave=","v22=","async_checkpoint="))),encoding="utf-8")
+                                       if not line.startswith(("fast_path=","profile_gpu=","fused_qkv=","native_half=","rdna4=","matrix=","matrix_wave=","v22=","async_checkpoint=","deep_v22=","graph_replay="))),encoding="utf-8")
         start=time.perf_counter()
         with (out/(label+".log")).open("w",encoding="utf-8") as log:
             result=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT)
         wall=time.perf_counter()-start
         log=(out/(label+".log")).read_text(encoding="utf-8",errors="replace")
-        record={"label":label,"build":str(build.resolve()),"fast_path":s.fast_path,"candidate":fast,"v22":s.v22,"async_checkpoint":s.async_checkpoint,"process_wall_s":wall,"return_code":result.returncode}
+        record={"label":label,"build":str(build.resolve()),"fast_path":s.fast_path,"candidate":fast,"v22":s.v22,"async_checkpoint":s.async_checkpoint,"deep_v22":s.deep_v22,"graph_replay":s.graph_replay,"process_wall_s":wall,"return_code":result.returncode}
         evidence["runs"].append(record);save()
         if result.returncode or not re.search(r"^PASS\s*$",log,re.M):raise RuntimeError(label+" failed; see log")
         with checkpoint.open("rb") as f:header=f.read(56)
@@ -87,7 +89,7 @@ def main():
                       training_wall_s=field(log,"training_wall_seconds",True),
                       runtime_reported_wall_s=field(log,"training_wall_seconds_including_validation",True),
                       precision_fallback="precision_fallback=fp32" in log,native_half_active=field(log,"native_half_active",True),matrix_active=field(log,"matrix_active",True),matrix_calls=field(log,"matrix_calls",True),matrix_shape_fallbacks=field(log,"matrix_shape_fallbacks",True))
-        for key in ("profile_batch_s","profile_forward_s","profile_backward_s","profile_optimizer_s","profile_checkpoint_s","profile_sync_submissions","end_to_end_tokens_per_second","qkv_backward_calls","async_snapshots","checkpoint_snapshot_s","checkpoint_disk_s","checkpoint_wait_s"):
+        for key in ("profile_batch_s","profile_forward_s","profile_backward_s","profile_optimizer_s","profile_checkpoint_s","profile_sync_submissions","end_to_end_tokens_per_second","qkv_backward_calls","async_snapshots","checkpoint_snapshot_s","checkpoint_disk_s","checkpoint_wait_s","graph_records","graph_replays","activation_aliases"):
             record[key]=field(log,key,True)
         save();return record
     pairs=[]

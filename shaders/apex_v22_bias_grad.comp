@@ -1,0 +1,7 @@
+#version 450
+layout(local_size_x=16,local_size_y=8) in;
+layout(std430,set=0,binding=0) readonly buffer A{float a[];};
+layout(std430,set=0,binding=2) writeonly buffer C{float c[];};
+layout(push_constant) uniform Params{uint m,n,k,flags;}p;
+shared float sh[8][17];
+void main(){uint x=gl_LocalInvocationID.x,y=gl_LocalInvocationID.y,col=gl_WorkGroupID.x*16u+x;float s=0;if(col<p.n)for(uint r=y;r<p.m;r+=8u)s+=a[r*p.n+col];sh[y][x]=s;barrier();for(uint step=4u;step>0u;step>>=1u){if(y<step)sh[y][x]+=sh[y+step][x];barrier();}if(y==0u&&col<p.n)c[col]=sh[0][x];}

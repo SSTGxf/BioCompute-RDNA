@@ -1,9 +1,10 @@
 #define BIOCOMPUTE_NO_MAIN
 #include "engine.cpp"
 #include <future>
+#include <memory>
 struct NumericError:std::runtime_error{using std::runtime_error::runtime_error;};
 struct Options {
-    U accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; bool pooled=true,optimized=true,recompute=false,autotune=false,mixed=false,fastPath=false,profileGpu=false,fusedQkv=false,nativeHalf=false,rdna4=false,matrix=false,v22=false,asyncCheckpoint=false; U matrixWave=32; uint64_t budget=0; std::string initial,stop,cache;
+    U accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; bool pooled=true,optimized=true,recompute=false,autotune=false,mixed=false,fastPath=false,profileGpu=false,fusedQkv=false,nativeHalf=false,rdna4=false,matrix=false,v22=false,asyncCheckpoint=false,deepV22=false,graphReplay=false; U matrixWave=32; uint64_t budget=0; std::string initial,stop,cache;
 };
 struct Param {
     size_t w,next,g,state; U count; std::string name; size_t acc=0,accNext=0;
@@ -13,7 +14,7 @@ struct Layer {
     size_t x,n1,a1,Q,K,V,P,PD,C,R,n2,a2,Z,H,out;
 };
 struct Runtime {
-    Engine e; U B,T,D,A,L,V,R,H,P; float drop,lr; size_t dummy,halfA=0,halfB=0,qkvWeight=0,qkvOutput=0,matrixScratch=0;bool nativeHalfActive=false,matrixActive=false;uint64_t matrixCalls=0,matrixFallbacks=0,qkvBackwardCalls=0;bool v22Gemm=false;std::future<double> checkpointWriter;double checkpointDiskSeconds=0,checkpointSnapshotSeconds=0,checkpointWaitSeconds=0;uint64_t asyncSnapshots=0;
+    Engine e; U B,T,D,A,L,V,R,H,P; float drop,lr; size_t dummy,halfA=0,halfB=0,qkvWeight=0,qkvOutput=0,matrixScratch=0,stepControl=0;bool nativeHalfActive=false,matrixActive=false;uint64_t matrixCalls=0,matrixFallbacks=0,qkvBackwardCalls=0;bool v22Gemm=false;std::future<double> checkpointWriter;double checkpointDiskSeconds=0,checkpointSnapshotSeconds=0,checkpointWaitSeconds=0;uint64_t asyncSnapshots=0,activationAliases=0;
     std::vector<Param> params; std::vector<Layer> layers;
     size_t emb,pos,fg,fb,X,N,F,logits,losses,tokens,targets;
     size_t scores,tmp,project,ff,dx0,dx1,dy,dz,dh,dn,dr,go,dc,dq,dk,dv,dp,ddp,ds,s1,s2,dhead,dembed,norms,clip,scaled;
@@ -140,22 +141,35 @@ struct Runtime {
     void add(size_t a,size_t b,size_t c,U rows,U width){e.neural(a,b,c,rows,width,3);e.barrier();}
     void copy(size_t a,size_t b){e.copy(a,b,e.v2BufferBytes(b));e.barrier();}
     void mask(size_t a,size_t c,U count,U s){
+        if(options.deepV22){op(25,a,stepControl,c,dummy,count,0,s,e.v2Groups(count));return;}
         if(drop==0){copy(a,c);return;}
         U bits;std::memcpy(&bits,&drop,4);
         op(5,a,dummy,c,dummy,count,bits,s,std::min<U>(4096,(count+63)/64));
     }
     void residual(size_t input,size_t skip,size_t out,U count,U s){
+        if(options.deepV22){op(26,input,skip,out,stepControl,count,0,s,e.v2Groups(count));return;}
         U bits;std::memcpy(&bits,&drop,4);
         op(22,input,skip,out,dummy,count,bits,s,e.v2Groups(count));
     }
     U normGroups(const Param& p)const{return std::min<U>(128,(p.count+255)/256);}
     bool batchLayers()const{return options.fastPath&&(!options.autotune||tuningWarm)&&!options.recompute;}
-    U key(U step,U layer,U kind){return seed^((step+1)*0x9e3779b9u)^((layer+1)*0x85ebca6bu)^((kind+1)*0xc2b2ae35u);}
-    void att(U mode,size_t a,size_t b,size_t c){e.v2Attention(a,b,c,B,T,D,A,mode,options.fastPath);computeBarrier();}
+    U key(U step,U layer,U kind){return seed^(options.deepV22?0u:(step+1)*0x9e3779b9u)^((layer+1)*0x85ebca6bu)^((kind+1)*0xc2b2ae35u);}
+    void att(U mode,size_t a,size_t b,size_t c){
+        if(options.deepV22&&(mode==2||mode==4||mode==6||mode==7))e.dispatch(148,{a,b,c,a},{B,T,D,(A<<16)|mode},(D/A+7)/8,((T+7)/8)*B*A);
+        else e.v2Attention(a,b,c,B,T,D,A,mode,options.fastPath);computeBarrier();
+    }
+    void attentionForward(Layer& x,U s){
+        if(options.deepV22){e.dispatch(146,{scores,stepControl,x.P,x.PD},{T,D/A,s,0},B*A*T);computeBarrier();}
+        else{att(1,scores,dummy,x.P);mask(x.P,x.PD,P,s);}
+    }
+    void attentionBackward(Layer& x,U s){
+        if(options.deepV22){e.dispatch(146,{x.P,ddp,ds,stepControl},{T,D/A,s,1},B*A*T);computeBarrier();}
+        else{mask(ddp,dp,P,s);att(5,x.P,dp,ds);}
+    }
     void init(const std::filesystem::path& dir,U device,U b,U t,U d,U heads,U layersN,U vocab,float dropout,float rate){
         shaderDir=dir;B=b;T=t;D=d;A=heads;L=layersN;V=vocab;R=B*T;H=4*D;P=B*A*T*T;drop=dropout;lr=baseLR=rate;
         req(B&&T&&D&&A&&L&&V&&D%A==0&&R<=1024&&V>=2&&drop>=0&&drop<.5&&lr>0&&lr<=.1,"Invalid native shape/config");
-        U largest=std::max({V*D,H*D,R*V,R*H,P});e.setPipelineCachePath(options.cache);e.init(device,dir,std::max<uint64_t>(uint64_t(largest)*8,8192),true,options.matrix?options.matrixWave:0,options.matrix,0,16,options.fastPath);
+        U largest=std::max({V*D,H*D,R*V,R*H,P});e.setPipelineCachePath(options.cache);e.init(device,dir,std::max<uint64_t>(uint64_t(largest)*8,8192),true,options.matrix?options.matrixWave:0,options.matrix,0,16,options.fastPath,options.graphReplay,options.deepV22);
         if(options.rdna4)req(e.isRDNA4Target(),"RDNA4 RX 9070 XT profile requires the matching AMD adapter");
         std::cout<<"rdna4_profile="<<options.rdna4<<" local_heap_bytes="<<e.localHeapBytes()<<"\n";
         e.loadExtra(dir,132,"apex_v2_gemm.spv");e.loadExtra(dir,133,"apex_v2_ops.spv");e.loadExtra(dir,134,"apex_v2_attention.spv");e.loadExtra(dir,135,"apex_v2_vector.spv");if(options.fastPath){e.loadExtra(dir,137,"apex_v21_attention.spv");e.loadExtra(dir,138,"apex_v21_gemm64.spv");e.loadExtra(dir,141,"apex_v21_attention_value.spv");}if(options.mixed){e.loadExtra(dir,136,"apex_v2_half.spv");if(options.nativeHalf&&e.hasNativeHalf()){e.loadExtra(dir,140,"apex_v21_native_half.spv");nativeHalfActive=true;}}if(options.fusedQkv)e.loadExtra(dir,139,"apex_v21_qkv_split.spv");
@@ -164,6 +178,7 @@ struct Runtime {
         if(options.matrix){e.loadMatrix(dir,options.matrixWave);matrixSelfTest();matrixScratch=tensor(largest);matrixActive=true;}
         std::cout<<"matrix_active="<<matrixActive<<" matrix_wave="<<(matrixActive?options.matrixWave:0)<<"\n";
         if(options.v22){e.loadExtra(dir,142,"apex_v22_norm_grad.spv");e.loadExtra(dir,143,"apex_v22_qkv_join.spv");v22Gemm=e.supportsV22Gemm();if(v22Gemm){e.loadExtra(dir,144,"apex_v22_gemm32x64.spv");e.loadExtra(dir,145,"apex_v22_gemm64x64.spv");}}
+        if(options.deepV22){e.loadExtra(dir,146,"apex_v22_softmax_dropout.spv");e.loadExtra(dir,147,"apex_v22_bias_grad.spv");e.loadExtra(dir,148,"apex_v22_attention_value.spv");stepControl=tensor(2);e.upload(stepControl,Vec{0,drop});}
         loadWinners();
         if(options.fusedQkv||options.v22){qkvWeight=tensor(size_t(3)*D*D);qkvOutput=tensor(size_t(3)*R*D);}
         emb=weight("token_emb.weight",V*D);pos=weight("pos_emb.weight",T*D);
@@ -175,7 +190,7 @@ struct Runtime {
             x.g2=weight(n+"ln2.weight",D,true);x.bn2=weight(n+"ln2.bias",D,false,true);
             x.w1=weight(n+"mlp.0.weight",H*D);x.b1=weight(n+"mlp.0.bias",H,false,true);
             x.w2=weight(n+"mlp.2.weight",D*H);x.b2=weight(n+"mlp.2.bias",D,false,true);
-            x.x=tensor(R*D);
+            if(options.deepV22&&!options.recompute&&i>0){x.x=layers.back().out;++activationAliases;}else x.x=tensor(R*D);
             if(options.recompute&&i>0){
                 const auto& a=layers[0];x.n1=a.n1;x.a1=a.a1;x.Q=a.Q;x.K=a.K;x.V=a.V;x.P=a.P;x.PD=a.PD;x.C=a.C;x.R=a.R;x.n2=a.n2;x.a2=a.a2;x.Z=a.Z;x.H=a.H;x.out=a.out;
             }else{
@@ -189,10 +204,10 @@ struct Runtime {
         scores=tensor(P);tmp=tensor(R*D);project=tensor(R*D);ff=tensor(R*D);
         dx0=tensor(R*D);dx1=tensor(R*D);dy=tensor(R*V);dz=tensor(R*H);dh=tensor(R*H);dn=tensor(R*D);dr=tensor(R*D);
         go=tensor(R*D);dc=tensor(R*D);dq=tensor(R*D);dk=tensor(R*D);dv=tensor(R*D);
-        dp=tensor(P);ddp=tensor(P);ds=tensor(P);s1=tensor(R*D);s2=tensor(R*D);
-        dhead=tensor(V*D);dembed=tensor(V*D);
+        dp=options.deepV22?dummy:tensor(P);ddp=tensor(P);ds=tensor(P);s1=options.v22?dummy:tensor(R*D);s2=options.v22?dummy:tensor(R*D);
+        dhead=tensor(V*D);dembed=options.deepV22?dummy:tensor(V*D);
         for(const auto& p:params)normPartialCount+=normGroups(p);
-        norms=tensor(options.fastPath?normPartialCount:params.size());clip=tensor(1);scaled=tensor(size_t(largest)+4);
+        norms=tensor(options.fastPath?normPartialCount:params.size());clip=tensor(1);scaled=options.fastPath?dummy:tensor(size_t(largest)+4);
         e.begin();for(auto& p:params)e.zero(p.state);e.barrier();e.submit();
         uint64_t count=0;for(auto& p:params)count+=p.count;
         std::cout<<"native_v2=1 parameters="<<count<<" layers="<<L<<" heads="<<A<<" width="<<D<<" batch="<<B<<" context="<<T<<" vocab="<<V<<" dropout="<<drop<<"\n";
@@ -210,7 +225,7 @@ struct Runtime {
                 mm(x.a1,qkvWeight,qkvOutput,R,3*D,D,2);
                 e.dispatch(139,{qkvOutput,x.Q,x.K,x.V},{R,D,0,0},e.v2Groups(uint64_t(R)*D));e.barrier();
             }else{mm(x.a1,w(x.q),x.Q,R,D,D,2);mm(x.a1,w(x.k),x.K,R,D,D,2);mm(x.a1,w(x.v),x.V,R,D,D,2);}
-            att(0,x.Q,x.K,scores);att(1,scores,dummy,x.P);mask(x.P,x.PD,P,key(step,i,1));att(2,x.PD,x.V,x.C);
+            att(0,x.Q,x.K,scores);attentionForward(x,key(step,i,1));att(2,x.PD,x.V,x.C);
             mm(x.C,w(x.proj),project,R,D,D,6,w(x.pb));
             if(options.fastPath)residual(project,x.x,x.R,R*D,key(step,i,2));
             else{mask(project,tmp,R*D,key(step,i,2));add(x.x,tmp,x.R,R,D);}
@@ -218,31 +233,41 @@ struct Runtime {
             op(3,x.Z,dummy,x.H,dummy,R,H,0,R);mm(x.H,w(x.w2),ff,R,D,H,6,w(x.b2));
             if(options.fastPath)residual(ff,x.R,x.out,R*D,key(step,i,3));
             else{mask(ff,tmp,R*D,key(step,i,3));add(x.R,tmp,x.out,R,D);}
-        if(propagate&&i+1<L)copy(x.out,layers[i+1].x);if(own)e.submit();
+        if(propagate&&i+1<L&&x.out!=layers[i+1].x)copy(x.out,layers[i+1].x);if(own)e.submit();
     }
     void forward(U step){
-        e.begin();op(7,w(emb),tokens,X,w(pos),R,D,T,R);mask(X,layers[0].x,R*D,key(step,L,0));e.submit();
-        if(batchLayers()){
+        if(options.deepV22)e.upload(stepControl,Vec{float(step),drop});
+        if(options.graphReplay){e.runGraph(uint64_t(w(emb))*2,[&]{forwardBody(step,true);});return;}
+        forwardBody(step,false);
+    }
+    void forwardBody(U step,bool graph){
+        if(!graph)e.begin();op(7,w(emb),tokens,X,w(pos),R,D,T,R);mask(X,layers[0].x,R*D,key(step,L,0));if(!graph)e.submit();
+        if(graph){for(U i=0;i<L;++i)forwardBlock(step,i,true,false);}
+        else if(batchLayers()){
             // Bound recording to three layers; each uses fewer than 64 descriptor sets.
             for(U first=0;first<L;first+=3){e.begin();for(U i=first;i<std::min(L,first+3);++i)forwardBlock(step,i,true,false);e.submit();}
         }else for(U i=0;i<L;++i)forwardBlock(step,i,true);
-        e.begin();norm(layers.back().out,N,F,fg,fb);mm(F,w(emb),logits,R,V,D,2);
-        op(6,logits,targets,dy,losses,R,V,0,R);e.submit();
+        if(!graph)e.begin();norm(layers.back().out,N,F,fg,fb);mm(F,w(emb),logits,R,V,D,2);
+        op(6,logits,targets,dy,losses,R,V,0,R);if(!graph)e.submit();
     }
-    void biasGrad(size_t grad,size_t param,U width){e.training(grad,dummy,g(param),dummy,R,width,0,3);e.barrier();}
+    void biasGrad(size_t grad,size_t param,U width){if(options.deepV22){e.dispatch(147,{grad,dummy,g(param),dummy},{R,width,0,0},(width+15)/16);computeBarrier();}else{e.training(grad,dummy,g(param),dummy,R,width,0,3);e.barrier();}}
     void backward(U step){
-        e.begin();mm(dy,F,dhead,V,D,R,1);mm(dy,w(emb),dn,R,D,V);
-        normBack(layers.back().out,N,dn,dx0,fg,fb);e.submit();
+        if(options.graphReplay)e.runGraph(uint64_t(w(emb))*2+1,[&]{backwardBody(step,true);});else backwardBody(step,false);
+        if(options.v22)qkvBackwardCalls+=L;
+    }
+    void backwardBody(U step,bool graph){
+        if(!graph)e.begin();mm(dy,F,dhead,V,D,R,1);mm(dy,w(emb),dn,R,D,V);
+        normBack(layers.back().out,N,dn,dx0,fg,fb);if(!graph)e.submit();
         size_t upstream=dx0,downstream=dx1;
         for(U j=L;j>0;--j){
             U i=j-1;if(options.recompute)forwardBlock(step,i,false);auto& x=layers[i];
-            if(!batchLayers()||(L-j)%3==0)e.begin();
+            if(!graph&&(!batchLayers()||(L-j)%3==0))e.begin();
             mask(upstream,go,R*D,key(step,i,3));mm(go,x.H,g(x.w2),D,H,R,1);biasGrad(go,x.b2,D);
             mm(go,w(x.w2),dh,R,H,D);op(4,x.Z,dh,dz,dummy,R,H,0,R);
             mm(dz,x.a2,g(x.w1),H,D,R,1);biasGrad(dz,x.b1,H);mm(dz,w(x.w1),dn,R,D,H);
             normBack(x.R,x.n2,dn,tmp,x.g2,x.bn2);add(upstream,tmp,dr,R,D);
             mask(dr,go,R*D,key(step,i,2));mm(go,x.C,g(x.proj),D,D,R,1);biasGrad(go,x.pb,D);mm(go,w(x.proj),dc,R,D,D);
-            att(4,x.PD,dc,dv);att(3,dc,x.V,ddp);mask(ddp,dp,P,key(step,i,1));att(5,x.P,dp,ds);
+            att(4,x.PD,dc,dv);att(3,dc,x.V,ddp);attentionBackward(x,key(step,i,1));
             att(6,ds,x.K,dq);att(7,ds,x.Q,dk);
             if(options.v22){
                 uint64_t bytes=uint64_t(D)*D*4;
@@ -250,17 +275,18 @@ struct Runtime {
                 mm(qkvOutput,x.a1,qkvWeight,3*D,D,R,1);
                 e.copyFrom(qkvWeight,g(x.q),bytes,0);e.copyFrom(qkvWeight,g(x.k),bytes,bytes);e.copyFrom(qkvWeight,g(x.v),bytes,2*bytes);e.barrier();
                 e.copyAt(w(x.q),qkvWeight,bytes,0);e.copyAt(w(x.k),qkvWeight,bytes,bytes);e.copyAt(w(x.v),qkvWeight,bytes,2*bytes);e.barrier();
-                mm(qkvOutput,qkvWeight,dn,R,D,3*D);++qkvBackwardCalls;
+                mm(qkvOutput,qkvWeight,dn,R,D,3*D);
             }else{
                 mm(dq,x.a1,g(x.q),D,D,R,1);mm(dk,x.a1,g(x.k),D,D,R,1);mm(dv,x.a1,g(x.v),D,D,R,1);
                 mm(dq,w(x.q),s1,R,D,D);mm(dk,w(x.k),s2,R,D,D);add(s1,s2,tmp,R,D);
                 mm(dv,w(x.v),s1,R,D,D);add(tmp,s1,dn,R,D);
             }
             normBack(x.x,x.n1,dn,tmp,x.g1,x.bn1);add(dr,tmp,downstream,R,D);
-            if(!batchLayers()||(L-j)%3==2||j==1)e.submit();std::swap(upstream,downstream);
+            if(!graph&&(!batchLayers()||(L-j)%3==2||j==1))e.submit();std::swap(upstream,downstream);
         }
-        e.begin();mask(upstream,tmp,R*D,key(step,L,0));op(8,tmp,tokens,dembed,dummy,R,D,V,V);
-        add(dembed,dhead,g(emb),V,D);op(9,tmp,dummy,g(pos),dummy,R,D,T,T);e.submit();
+        if(!graph)e.begin();mask(upstream,tmp,R*D,key(step,L,0));
+        if(options.deepV22)op(27,tmp,tokens,g(emb),dhead,R,D,V,V);else{op(8,tmp,tokens,dembed,dummy,R,D,V,V);add(dembed,dhead,g(emb),V,D);}
+        op(9,tmp,dummy,g(pos),dummy,R,D,T,T);if(!graph)e.submit();
     }
     void clearAccum(){if(options.accumulation==1)return;e.begin();for(auto& p:params)e.zero(p.acc);e.barrier();e.submit();}
     void accumulate(){if(options.accumulation==1)return;float scale=1.f/options.accumulation;U bits;std::memcpy(&bits,&scale,4);
@@ -313,17 +339,17 @@ struct Runtime {
             std::array<U,12> header{0x32435442u,1,B,T,D,A,L,V,db,lb,step,U(params.size())};
             std::vector<size_t> ids;size_t count=0;for(auto& p:params){ids.push_back(p.w);ids.push_back(p.state);count+=size_t(p.count)*3;}
             req(count<=size_t(1024)*1024*1024/4,"Async checkpoint host snapshot exceeds 1 GiB");
-            Vec snapshot(count);size_t offset=0;
-            e.downloadSequenceBytes(ids,[&](const void* bytes,size_t n){req(n%4==0&&n/4<=count-offset,"Snapshot size mismatch");std::memcpy(snapshot.data()+offset,bytes,n);offset+=n/4;});
+            std::unique_ptr<float[]> snapshot(new float[count]);size_t offset=0;
+            e.downloadSequenceBytes(ids,[&](const void* bytes,size_t n){req(n%4==0&&n/4<=count-offset,"Snapshot size mismatch");std::memcpy(snapshot.get()+offset,bytes,n);offset+=n/4;});
             req(offset==count,"Snapshot size mismatch");
             checkpointSnapshotSeconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-t).count();++asyncSnapshots;
-            checkpointWriter=std::async(std::launch::async,[path,temp,header,dataKey,snapshot=std::move(snapshot)](){
+            checkpointWriter=std::async(std::launch::async,[path,temp,header,dataKey,count,snapshot=std::move(snapshot)](){
                 auto start=std::chrono::steady_clock::now();
-                for(float x:snapshot)req(std::isfinite(x),"Nonfinite checkpoint snapshot");
+                for(size_t i=0;i<count;++i)req(std::isfinite(snapshot[i]),"Nonfinite checkpoint snapshot");
                 req(!std::filesystem::exists(path)&&!std::filesystem::exists(temp),"Checkpoint path occupied");
                 std::ofstream f(temp,std::ios::binary);req(bool(f),"Checkpoint open");
                 f.write(reinterpret_cast<const char*>(header.data()),header.size()*4);f.write(reinterpret_cast<const char*>(&dataKey),8);
-                f.write(reinterpret_cast<const char*>(snapshot.data()),std::streamsize(snapshot.size()*4));
+                f.write(reinterpret_cast<const char*>(snapshot.get()),std::streamsize(count*4));
                 f.close();req(bool(f),"Checkpoint write/close");req(!std::filesystem::exists(path),"Checkpoint target occupied");std::filesystem::rename(temp,path);
                 return std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
             });
@@ -375,8 +401,8 @@ static Options readOptions(const char* path){
     Options o;std::ifstream f(path);req(bool(f),"Options open");std::string line;std::map<std::string,bool> seen;
     while(std::getline(f,line)){if(line.empty()||line[0]=='#')continue;auto at=line.find('=');req(at!=std::string::npos,"Options syntax");auto k=line.substr(0,at),v=line.substr(at+1);req(!seen[k],"Duplicate option");seen[k]=true;
         auto u=[&](U max){return parse(v.c_str(),max);};auto fl=[&](){size_t end=0;float x=std::stof(v,&end);req(end==v.size()&&std::isfinite(x),"Invalid option number");return x;};
-        if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="fast_path")o.fastPath=u(1);else if(k=="profile_gpu")o.profileGpu=u(1);else if(k=="fused_qkv")o.fusedQkv=u(1);else if(k=="native_half")o.nativeHalf=u(1);else if(k=="rdna4")o.rdna4=u(1);else if(k=="matrix")o.matrix=u(1);else if(k=="matrix_wave")o.matrixWave=u(64);else if(k=="v22")o.v22=u(1);else if(k=="async_checkpoint")o.asyncCheckpoint=u(1);else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else if(k=="cache_file")o.cache=v;else throw std::runtime_error("Unknown option: "+k);
-    }req(o.accumulation&&o.warmup<=o.schedule&&o.minLR>=0&&o.decay>=0&&o.decay<=1&&o.clip>0&&!(o.mixed&&o.autotune)&&(!o.nativeHalf||o.mixed)&&(!o.fusedQkv||o.fastPath)&&(!o.rdna4||o.fastPath)&&(!o.matrix||(o.rdna4&&o.mixed&&!o.nativeHalf))&&(o.matrixWave==32||o.matrixWave==64)&&(!o.v22||(o.fastPath&&!o.rdna4))&&(!o.asyncCheckpoint||o.fastPath),"Invalid options");return o;
+        if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="fast_path")o.fastPath=u(1);else if(k=="profile_gpu")o.profileGpu=u(1);else if(k=="fused_qkv")o.fusedQkv=u(1);else if(k=="native_half")o.nativeHalf=u(1);else if(k=="rdna4")o.rdna4=u(1);else if(k=="matrix")o.matrix=u(1);else if(k=="matrix_wave")o.matrixWave=u(64);else if(k=="v22")o.v22=u(1);else if(k=="async_checkpoint")o.asyncCheckpoint=u(1);else if(k=="deep_v22")o.deepV22=u(1);else if(k=="graph_replay")o.graphReplay=u(1);else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else if(k=="cache_file")o.cache=v;else throw std::runtime_error("Unknown option: "+k);
+    }req(o.accumulation&&o.warmup<=o.schedule&&o.minLR>=0&&o.decay>=0&&o.decay<=1&&o.clip>0&&!(o.mixed&&o.autotune)&&(!o.nativeHalf||o.mixed)&&(!o.fusedQkv||o.fastPath)&&(!o.rdna4||o.fastPath)&&(!o.matrix||(o.rdna4&&o.mixed&&!o.nativeHalf))&&(o.matrixWave==32||o.matrixWave==64)&&(!o.v22||(o.fastPath&&!o.rdna4))&&(!o.asyncCheckpoint||o.fastPath)&&(!o.deepV22||o.v22)&&(!o.graphReplay||(o.deepV22&&!o.mixed&&!o.autotune&&!o.recompute&&!o.profileGpu)),"Invalid options");return o;
 }
 int main(int argc,char** argv){try{
     Options opt;if(argc>=14&&std::string(argv[argc-2])=="--options"){opt=readOptions(argv[argc-1]);argc-=2;}
@@ -407,7 +433,7 @@ int main(int argc,char** argv){try{
     const auto initialSubmissions=r.e.submissionCount();const auto initialSyncMs=r.e.submissionWallMs();
     double batchSeconds=0,forwardSeconds=0,backwardSeconds=0,lossSeconds=0,optimizerSeconds=0,checkpointSeconds=0,validationSeconds=0,finalForwardSeconds=0;
     auto charge=[](double& dst,Clock::time_point t){dst+=std::chrono::duration<double>(Clock::now()-t).count();};
-    std::cout<<"fast_path="<<opt.fastPath<<" grouped_layers="<<r.batchLayers()<<" apex_v22="<<opt.v22<<" v22_gemm_candidates="<<r.v22Gemm<<" async_checkpoint="<<opt.asyncCheckpoint<<"\n";
+    std::cout<<"fast_path="<<opt.fastPath<<" grouped_layers="<<r.batchLayers()<<" apex_v22="<<opt.v22<<" v22_gemm_candidates="<<r.v22Gemm<<" async_checkpoint="<<opt.asyncCheckpoint<<" deep_v22="<<opt.deepV22<<" graph_replay="<<opt.graphReplay<<"\n";
     U completed=startStep;
     for(U step=startStep;step<steps;++step){
         r.checkWriter(false);
@@ -449,6 +475,6 @@ int main(int argc,char** argv){try{
     r.e.savePipelineCache();r.saveWinners();
     const double totalSeconds=std::chrono::duration<double>(Clock::now()-start).count();
     std::cout<<"training_wall_seconds_including_validation="<<totalSeconds<<" end_to_end_tokens_per_second="<<trainedTokens/std::max(.000001,totalSeconds)<<"\n";
-    std::cout<<"profile_batch_s="<<batchSeconds<<" profile_forward_s="<<forwardSeconds<<" profile_backward_s="<<backwardSeconds<<" profile_loss_s="<<lossSeconds<<" profile_optimizer_s="<<optimizerSeconds<<" profile_checkpoint_s="<<checkpointSeconds<<" profile_validation_s="<<validationSeconds<<" profile_final_forward_s="<<finalForwardSeconds<<" profile_sync_submissions="<<r.e.submissionCount()-initialSubmissions<<" profile_sync_wall_ms="<<r.e.submissionWallMs()-initialSyncMs<<" profile_gpu_samples="<<r.e.gpuSampleCount()<<" profile_gpu_ms="<<r.e.gpuElapsedMs()<<" descriptor_hits="<<r.e.descriptorHitCount()<<" descriptor_allocations="<<r.e.descriptorAllocationCount()<<" matrix_calls="<<r.matrixCalls<<" matrix_shape_fallbacks="<<r.matrixFallbacks<<" qkv_backward_calls="<<r.qkvBackwardCalls<<" async_snapshots="<<r.asyncSnapshots<<" checkpoint_snapshot_s="<<r.checkpointSnapshotSeconds<<" checkpoint_disk_s="<<r.checkpointDiskSeconds<<" checkpoint_wait_s="<<r.checkpointWaitSeconds<<"\n";
+    std::cout<<"profile_batch_s="<<batchSeconds<<" profile_forward_s="<<forwardSeconds<<" profile_backward_s="<<backwardSeconds<<" profile_loss_s="<<lossSeconds<<" profile_optimizer_s="<<optimizerSeconds<<" profile_checkpoint_s="<<checkpointSeconds<<" profile_validation_s="<<validationSeconds<<" profile_final_forward_s="<<finalForwardSeconds<<" profile_sync_submissions="<<r.e.submissionCount()-initialSubmissions<<" profile_sync_wall_ms="<<r.e.submissionWallMs()-initialSyncMs<<" profile_gpu_samples="<<r.e.gpuSampleCount()<<" profile_gpu_ms="<<r.e.gpuElapsedMs()<<" descriptor_hits="<<r.e.descriptorHitCount()<<" descriptor_allocations="<<r.e.descriptorAllocationCount()<<" matrix_calls="<<r.matrixCalls<<" matrix_shape_fallbacks="<<r.matrixFallbacks<<" qkv_backward_calls="<<r.qkvBackwardCalls<<" async_snapshots="<<r.asyncSnapshots<<" checkpoint_snapshot_s="<<r.checkpointSnapshotSeconds<<" checkpoint_disk_s="<<r.checkpointDiskSeconds<<" checkpoint_wait_s="<<r.checkpointWaitSeconds<<" graph_records="<<r.e.graphRecordCount()<<" graph_replays="<<r.e.graphReplayCount()<<" activation_aliases="<<r.activationAliases<<"\n";
     r.e.memoryReport();std::cout<<"PASS\n";return 0;
 }catch(const std::exception& ex){std::cerr<<ex.what()<<"\n";return 1;}}

@@ -50,6 +50,15 @@ void main(){
    float u=float(hash32(i^p.k)>>8u)*(1.0/16777216.0);
    c[i]=u<prob?0.0:a[i]/(1.0-prob);
   }
+ }else if(p.flags==25u||p.flags==26u){ // GPU step control; replayable dropout and residual
+  bool residual=p.flags==26u;
+  float prob=residual?d[1]:b[1];
+  uint key=p.k^((uint(residual?d[0]:b[0])+1u)*0x9e3779b9u);
+  for(uint i=g*64u+lane;i<p.m;i+=gl_NumWorkGroups.x*64u){
+   float u=float(hash32(i^key)>>8u)*(1.0/16777216.0);
+   float v=prob==0.0?a[i]:(u<prob?0.0:a[i]/(1.0-prob));
+   c[i]=residual?b[i]+v:v;
+  }
  }else if(p.flags==6u){ // stable CE gradient + per-row loss
   uint off=g*p.n,target=uint(b[g]);float mx=-3.402823e38;
   for(uint j=lane;j<p.n;j+=64u)mx=max(mx,a[off+j]);mx=max64(mx);
@@ -59,10 +68,10 @@ void main(){
  }else if(p.flags==7u){ // token gather with shared learned positions; k=sequence
   uint id=uint(b[g]);
   for(uint j=lane;j<p.n;j+=64u)c[g*p.n+j]=a[id*p.n+j]+d[(g%p.k)*p.n+j];
- }else if(p.flags==8u){ // embedding gradient: one group per token, gather matching rows once
+ }else if(p.flags==8u||p.flags==27u){ // embedding gradient, optionally add tied output-head gradient
   if(lane==0u){matchCount=0u;for(uint r=0u;r<p.m;r++)if(uint(b[r])==g)matches[matchCount++]=r;}
   barrier();
-  for(uint j=lane;j<p.n;j+=64u){float s=0;for(uint r=0u;r<matchCount;r++)s+=a[matches[r]*p.n+j];c[g*p.n+j]=s;}
+  for(uint j=lane;j<p.n;j+=64u){float s=0;for(uint r=0u;r<matchCount;r++)s+=a[matches[r]*p.n+j];c[g*p.n+j]=p.flags==27u?s+d[g*p.n+j]:s;}
  }else if(p.flags==9u){ // position gradient: sum batch
   for(uint j=lane;j<p.n;j+=64u){float s=0;for(uint r=g;r<p.m;r+=p.k)s+=a[r*p.n+j];c[g*p.n+j]=s;}
  }else if(p.flags==10u){ // block norm squared, p.m elements

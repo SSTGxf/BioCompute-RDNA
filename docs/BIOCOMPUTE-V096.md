@@ -23,3 +23,11 @@ python tools/compare_v095.py --settings sinclair-settings.json --train train.u32
 ```
 
 Use `backward`, `checkpoint`, and `both` for separate ablations, with unique output folders. Both arms keep V2.1 fast path enabled and preserve precision, forward QKV setting and optimizer configuration. The stock flag is an operator attestation, not telemetry. The async path now copies mapped readback bytes straight into the host snapshot rather than allocating and copying a temporary vector for each tensor. The final file format and worker finite scan are unchanged.
+
+## Stock-power physical evidence (operator reported)
+On the initial V2.2 candidate: 92/92 tests PASS, 100 steps at stock power limit, 13.0951 s training window, 17.3349 s end-to-end, 5907.16 tokens/s end-to-end and loss 7.00731. Backward 8.23 s, forward 4.08 s, optimizer 0.76 s, checkpoint 4.07 s (snapshot 2.82 s, overlapping disk 1.19 s). Factory-clock/power runs are the only release performance standard; overclocked numbers are historical context only. No full matched stock baseline or 1000-step stock V2.2 log yet.
+
+## Deep V2.2 and graph replay
+- `deep_v22=1` (requires v22): fuse causal softmax and attention dropout, fuse derivative and dropout mask, skip wholly masked value tiles, parallel bias sums, fuse embedding and tied-head gradient addition. Alias adjacent layer output/input buffers when not recomputing and omit unused scratch. Prefer coherent host-cached staging if available; background snapshots no longer zero-initialize every element before readback.
+- `graph_replay=1` requires deep V2.2, FP32, no autotune/recompute/profiling. Record forward and backward command buffers for each of two alternating master-weight identities (maximum four graphs), pin descriptor sets, update a small GPU step/dropout control buffer for each forward call, and replay at subsequent steps. Validation uses the same graphs with dropout probability zero. Optimizer remains separately submitted with host finite checks. No claim of full-step/optimizer graph replay or asynchronous device transfer.
+- Candidate switches remain opt-in. Use `--v22-experiment full` in the comparison runner for matched V2.1 versus all new switches, or `deep` / `graph` for separate experiments. Graph and autotuning must be tested separately.

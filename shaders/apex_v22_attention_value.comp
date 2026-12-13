@@ -1,0 +1,25 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,set=0,binding=0) readonly buffer A{float a[];};
+layout(std430,set=0,binding=1) readonly buffer B{float b[];};
+layout(std430,set=0,binding=2) writeonly buffer C{float c[];};
+layout(push_constant) uniform Params{uint m,n,k,flags;}p;
+shared float weights[8][9], values[8][9];
+void main(){
+ uint H=p.flags>>16u,mode=p.flags&65535u,T=p.n,W=p.k,F=W/H;
+ uint x=gl_LocalInvocationID.x,y=gl_LocalInvocationID.y;
+ uint tiles=(T+7u)/8u,block=gl_WorkGroupID.y/tiles;
+ uint h=block%H,batch=block/H,r0=(gl_WorkGroupID.y%tiles)*8u,c0=gl_WorkGroupID.x*8u;
+ uint row=r0+y,col=c0+x,off=(batch*H+h)*T*T;
+ bool trans=mode==4u||mode==7u;
+ float sum=0.0;
+ for(uint t=trans?r0:0u;t<T&&(trans||t<r0+8u);t+=8u){
+  uint k=t+x,j=t+y;
+  weights[y][x]=(row<T&&k<T&&(trans?k>=row:k<=row))?a[off+(trans?k*T+row:row*T+k)]:0.0;
+  values[y][x]=(j<T&&col<F)?b[(batch*T+j)*W+h*F+col]:0.0;
+  barrier();
+  for(uint z=0u;z<8u;z++)sum=fma(weights[y][z],values[z][x],sum);
+  barrier();
+ }
+ if(row<T&&col<F)c[(batch*T+row)*W+h*F+col]=sum;
+}

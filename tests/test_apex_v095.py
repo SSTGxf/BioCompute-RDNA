@@ -86,6 +86,15 @@ def main():
         compare(v22,resumed22)
         tuned22,_=run("tuned22",True,extra="v22=1\nautotune=1\n")
         compare(v22,tuned22)
+        deep,deep_log=run("deep",True,extra="v22=1\ndeep_v22=1\n")
+        compare(v22,deep)
+        assert field(deep_log,"activation_aliases")==4
+        graph,graph_log=run("graph",True,extra="v22=1\ndeep_v22=1\ngraph_replay=1\nasync_checkpoint=1\n")
+        compare(deep,graph)
+        assert field(graph_log,"graph_records")==4 and field(graph_log,"graph_replays")>=2
+        assert field(graph_log,"profile_sync_submissions")<field(deep_log,"profile_sync_submissions")
+        resumed_graph,_=run("resumed_graph",True,resume=root/"graph.bin.step1",extra="v22=1\ndeep_v22=1\ngraph_replay=1\n")
+        compare(graph,resumed_graph)
     print("Apex v0.9.5 and v0.9.6 fast path PASS")
 
 if __name__=="__main__":main()
