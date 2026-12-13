@@ -233,3 +233,7 @@ endforeach()
 add_test(NAME apex_matrix_invalid COMMAND biocompute_apex_matrix 17 16 16 "${CMAKE_CURRENT_BINARY_DIR}" 0 32 3)
 set_tests_properties(apex_matrix_invalid PROPERTIES WILL_FAIL TRUE)
 # Matrix execution deliberately not part of default CTest on unknown physical GPUs.
+
+add_dependencies(biocompute_endurance apex_shaders)
+add_test(NAME apex_endurance COMMAND biocompute_endurance fp32 35 40 24 "${CMAKE_CURRENT_BINARY_DIR}" 0 15 1 0 4)
+set_tests_properties(apex_endurance PROPERTIES TIMEOUT 30)
