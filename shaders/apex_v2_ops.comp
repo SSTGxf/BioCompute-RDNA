@@ -4,7 +4,7 @@ layout(std430,set=0,binding=0) readonly buffer A{float a[];};
 layout(std430,set=0,binding=1) readonly buffer B{float b[];};
 layout(std430,set=0,binding=2) writeonly buffer C{float c[];};
 layout(std430,set=0,binding=3) buffer D{float d[];};
-layout(push_constant) uniform Params{uint m,n,k,flags;}p;
+layout(push_constant) uniform Params{uint m,n,k,flags;uint coef,decay,pad0,pad1;}p;
 shared float sh[64];
 shared uint matches[1024];
 shared uint matchCount;
@@ -103,6 +103,13 @@ void main(){
   }
  }else if(p.flags==18u){ // apply global clip coefficient, optimizer header already populated
   for(uint i=g*64u+lane;i<p.m;i+=gl_NumWorkGroups.x*64u)c[i+4u]=a[i]*b[0];
+ }else if(p.flags==23u){ // fused clipping and AdamW, FP32 master weights and moments
+  float lr=uintBitsToFloat(p.n),decay=uintBitsToFloat(p.decay),coef=uintBitsToFloat(p.coef);
+  float bc1=1.0-pow(.9,float(p.k)),bc2=1.0-pow(.95,float(p.k));
+  for(uint i=g*64u+lane;i<p.m;i+=gl_NumWorkGroups.x*64u){
+   float grad=b[i]*coef,mom=.9*d[i]+.1*grad,var=.95*d[p.m+i]+.05*grad*grad;
+   d[i]=mom;d[p.m+i]=var;c[i]=a[i]*(1.0-lr*decay)-lr*(mom/bc1)/(sqrt(var/bc2)+1e-8);
+  }
  }else if(p.flags==19u){ // initialize AdamW header in output
   if(g==0u&&lane==0u){c[0]=uintBitsToFloat(p.m);c[1]=uintBitsToFloat(p.n);c[2]=1.0-pow(.9,float(p.k));c[3]=1.0-pow(.95,float(p.k));}
  }else if(p.flags==11u){ // gradient scale

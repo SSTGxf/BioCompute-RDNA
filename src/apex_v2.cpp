@@ -17,6 +17,7 @@ struct Runtime {
     size_t emb,pos,fg,fb,X,N,F,logits,losses,tokens,targets;
     size_t scores,tmp,project,ff,dx0,dx1,dy,dz,dh,dn,dr,go,dc,dq,dk,dv,dp,ddp,ds,s1,s2,dhead,dembed,norms,clip,scaled;
     U normPartialCount=0;
+    std::map<size_t,size_t> weightBuffers;std::map<size_t,bool> packedValid;
     U seed=42; Options options; float baseLR=0; std::filesystem::path shaderDir; std::map<std::array<U,4>,int> selected;
     std::mt19937 rng{42};
     size_t tensor(size_t n){return e.floats(n);}
@@ -24,18 +25,23 @@ struct Runtime {
         Param p{tensor(n),tensor(n),tensor(n),tensor(size_t(n)*2),n,name};
         Vec data(n,ones?1.f:0.f);
         if(!ones&&!zero){std::normal_distribution<float> dist(0,.02f);for(auto& x:data)x=dist(rng);}
-        e.upload(p.w,data);if(options.accumulation>1){p.acc=tensor(n);p.accNext=tensor(n);}params.push_back(p);return params.size()-1;
+        e.upload(p.w,data);if(options.accumulation>1){p.acc=tensor(n);p.accNext=tensor(n);}params.push_back(p);if(options.fastPath&&options.mixed&&n>=D*D){size_t id=tensor((size_t(n)+1)/2);weightBuffers[p.w]=id;weightBuffers[p.next]=id;}return params.size()-1;
     }
     size_t w(size_t i){return params.at(i).w;}
     size_t g(size_t i){return params.at(i).g;}
     void op(U mode,size_t a,size_t b,size_t c,size_t d,U m,U n,U k,U groups){
         e.dispatch(133,{a,b,c,d},{m,n,k,mode},groups);e.barrier();
     }
+    size_t packed(size_t input,size_t scratch,U count){
+        auto it=weightBuffers.find(input);if(it==weightBuffers.end()){e.pack(input,scratch,count);e.barrier();return scratch;}
+        size_t id=it->second;if(!packedValid[input]){e.pack(input,id,count);e.barrier();packedValid[input]=true;}return id;
+    }
     void mm(size_t a,size_t b,size_t c,U m,U n,U k,U flags=0,size_t bias=0){
         size_t d=(flags&4)?bias:dummy;
-        if(options.mixed){e.pack(a,halfA,m*k);e.barrier();e.pack(b,halfB,k*n);e.barrier();e.dispatch(136,{halfA,halfB,c,d},{m,n,k,flags},(n+31)/32,(m+31)/32);e.barrier();return;}
+        if(options.mixed){auto pa=packed(a,halfA,m*k),pb=packed(b,halfB,k*n);e.dispatch(136,{pa,pb,c,d},{m,n,k,flags},(n+31)/32,(m+31)/32);e.barrier();return;}
         auto emit=[&](int id){
             if(id<2)e.v2Gemm(a,b,c,d,m,n,k,flags,id==1);
+            else if(id==100)e.dispatch(138,{a,b,c,d},{m,n,k,flags},(n+31)/32,(m+63)/64);
             else e.apexGemm(a,b,c,d,m,n,k,(flags&4)?2u:0u,U(id-2),0);
         };
         std::array<U,4> key{m,n,k,flags};
@@ -43,6 +49,7 @@ struct Runtime {
             // Finish preceding dependencies before timing candidates on live input.
             e.submit();
             std::vector<int> ids{0,1};
+            if(options.fastPath&&n%4==0&&((flags&1)?m%4==0:k%4==0)&&((flags&2)?k%4==0:true))ids.push_back(100);
             if(!(flags&3)&&n%4==0&&k%4==0)for(U id:{0u,8u,16u,18u,26u,34u})
                 if(e.loadApex(shaderDir,id,0))ids.push_back(int(id)+2);
             Vec reference;double best=std::numeric_limits<double>::infinity();int winner=0;
@@ -81,12 +88,12 @@ struct Runtime {
     U normGroups(const Param& p)const{return std::min<U>(128,(p.count+255)/256);}
     bool batchLayers()const{return options.fastPath&&!options.autotune&&!options.recompute;}
     U key(U step,U layer,U kind){return seed^((step+1)*0x9e3779b9u)^((layer+1)*0x85ebca6bu)^((kind+1)*0xc2b2ae35u);}
-    void att(U mode,size_t a,size_t b,size_t c){e.v2Attention(a,b,c,B,T,D,A,mode);e.barrier();}
+    void att(U mode,size_t a,size_t b,size_t c){e.v2Attention(a,b,c,B,T,D,A,mode,options.fastPath);e.barrier();}
     void init(const std::filesystem::path& dir,U device,U b,U t,U d,U heads,U layersN,U vocab,float dropout,float rate){
         shaderDir=dir;B=b;T=t;D=d;A=heads;L=layersN;V=vocab;R=B*T;H=4*D;P=B*A*T*T;drop=dropout;lr=baseLR=rate;
         req(B&&T&&D&&A&&L&&V&&D%A==0&&R<=1024&&V>=2&&drop>=0&&drop<.5&&lr>0&&lr<=.1,"Invalid native shape/config");
         U largest=std::max({V*D,H*D,R*V,R*H,P});e.setPipelineCachePath(options.cache);e.init(device,dir,uint64_t(largest)*8,true);
-        e.loadExtra(dir,132,"apex_v2_gemm.spv");e.loadExtra(dir,133,"apex_v2_ops.spv");e.loadExtra(dir,134,"apex_v2_attention.spv");e.loadExtra(dir,135,"apex_v2_vector.spv");if(options.mixed){e.loadExtra(dir,136,"apex_v2_half.spv");}
+        e.loadExtra(dir,132,"apex_v2_gemm.spv");e.loadExtra(dir,133,"apex_v2_ops.spv");e.loadExtra(dir,134,"apex_v2_attention.spv");e.loadExtra(dir,135,"apex_v2_vector.spv");if(options.fastPath){e.loadExtra(dir,137,"apex_v21_attention.spv");e.loadExtra(dir,138,"apex_v21_gemm64.spv");}if(options.mixed){e.loadExtra(dir,136,"apex_v2_half.spv");}
         if(options.budget)e.setAllocationLimit(options.budget);e.setArena(options.pooled);e.setDescriptorReuse(true);dummy=tensor(1);e.upload(dummy,Vec{0});if(options.mixed){halfA=tensor((size_t(largest)+1)/2);halfB=tensor((size_t(largest)+1)/2);}
         emb=weight("token_emb.weight",V*D);pos=weight("pos_emb.weight",T*D);
         for(U i=0;i<L;++i){
@@ -188,13 +195,16 @@ struct Runtime {
         auto coef=e.download(clip);if(coef.size()!=1||!std::isfinite(coef[0])||coef[0]<=0)throw NumericError("Nonfinite gradient norm");
         // Reuse one scaled-gradient scratch buffer; each dependency is explicit.
         for(size_t start=0;start<params.size();start+=64){
-            e.begin();size_t end=std::min(start+64,params.size());U decayBits;std::memcpy(&decayBits,&options.decay,4);op(19,dummy,dummy,scaled,dummy,rateBits,decayBits,step,1);
+            e.begin();size_t end=std::min(start+64,params.size());U decayBits;std::memcpy(&decayBits,&options.decay,4);if(!options.fastPath)op(19,dummy,dummy,scaled,dummy,rateBits,decayBits,step,1);
             for(size_t i=start;i<end;++i){auto& p=params[i];
-                op(18,grad(p),clip,scaled,dummy,p.count,0,0,e.v2Groups(p.count));
-                op(17,p.w,scaled,p.next,p.state,p.count,0,0,e.v2Groups(p.count));
+                if(options.fastPath){U coefBits;std::memcpy(&coefBits,&coef[0],4);P extra{coefBits,decayBits,0,0};
+                    e.dispatch(133,{p.w,grad(p),p.next,p.state},{p.count,rateBits,step,23},e.v2Groups(p.count),1,&extra);e.barrier();
+                }else{op(18,grad(p),clip,scaled,dummy,p.count,0,0,e.v2Groups(p.count));
+                    op(17,p.w,scaled,p.next,p.state,p.count,0,0,e.v2Groups(p.count));}
             }
             e.submit();for(size_t i=start;i<end;++i)std::swap(params[i].w,params[i].next);
         }
+        packedValid.clear();
     }
     double readLoss(){auto a=e.download(losses);double s=0;for(float v:a){if(!std::isfinite(v))throw NumericError("Nonfinite loss");s+=v;}return s/R;}
     void save(std::ostream& f,bool gradients=false){

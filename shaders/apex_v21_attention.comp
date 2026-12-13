@@ -1,0 +1,26 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,set=0,binding=0) readonly buffer A{float a[];};
+layout(std430,set=0,binding=1) readonly buffer B{float b[];};
+layout(std430,set=0,binding=2) writeonly buffer C{float c[];};
+layout(push_constant) uniform Params{uint m,n,k,flags;}p;
+shared float qa[8][9], kb[8][9];
+void main(){
+ uint H=p.flags>>16u,mode=p.flags&65535u,T=p.n,W=p.k,F=W/H;
+ uint x=gl_LocalInvocationID.x,y=gl_LocalInvocationID.y;
+ uint tiles=(T+7u)/8u,block=gl_WorkGroupID.y/tiles;
+ uint h=block%H,batch=block/H;
+ uint r0=(gl_WorkGroupID.y%tiles)*8u,c0=gl_WorkGroupID.x*8u;
+ uint row=r0+y,col=c0+x;float sum=0.0;
+ if(c0<=r0+7u){
+  for(uint k0=0u;k0<F;k0+=8u){
+   qa[y][x]=(row<T&&k0+x<F)?a[(batch*T+row)*W+h*F+k0+x]:0.0;
+   uint kr=c0+y;
+   kb[y][x]=(kr<T&&k0+x<F)?b[(batch*T+kr)*W+h*F+k0+x]:0.0;
+   barrier();
+   for(uint k=0u;k<8u;k++)sum=fma(qa[y][k],kb[x][k],sum);
+   barrier();
+  }
+ }
+ if(row<T&&col<T)c[((batch*H+h)*T+row)*T+col]=col<=row?(mode==0u?sum*inversesqrt(float(F)):sum):0.0;
+}

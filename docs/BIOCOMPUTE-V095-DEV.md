@@ -36,3 +36,11 @@ The initial v0.9.5 development commit d8259e7 passed [Vulkan software CI](https:
 
 ## Remaining scope
 GPU timestamp profiler; dependency-specific barriers; reusable command graph; fused AdamW; QKV and tiled attention; GEMM shape tuning and persistent validated winners; cached half weights/native FP16 with FP32 master weights and parity; checkpoint I/O; Windows UI/package verification; physical release gate. Keep main unchanged until the candidate is validated.
+
+## Second implementation — v0.9.5 candidate
+- Fused clipping and AdamW uses an extended push-constant range, keeping the CPU nonfinite guard and checkpoint ABI intact.
+- Cache packed matrix weights across forward/backward and accumulation, invalidating on optimizer updates. FP32 master weights and accumulation remain.
+- Tiled causal score and score-gradient GEMM, including partial tiles. Remaining attention value and softmax paths unchanged.
+- 64x32 direct-transpose FP32 GEMM candidate joins correctness-gated runtime autotuning; not selected by default.
+- Control Center fast-path toggle and candidate version metadata. Additional mixed and tuned parity tests.
+- Still open: physical validation, native half arithmetic, persistent winner cache, full graph replay, remaining attention tiling, checkpoint I/O and GPU-specific timestamp profiling. No claim of completion or measured speedup until evidence.

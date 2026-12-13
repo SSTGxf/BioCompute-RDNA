@@ -40,7 +40,7 @@ class App:
         self.vars={k:tk.StringVar(value=str(getattr(self.settings,k))) for k in FIELDS}
         self.pool=tk.BooleanVar(value=self.settings.pooled);self.opt=tk.BooleanVar(value=self.settings.optimized)
         self.sensor_id=tk.StringVar(value=self.prefs.get("sensor_id",""));self.sensor_name=tk.StringVar(value=self.prefs.get("sensor_name",""));self.sensor_status=tk.StringVar(value="No sensor adapter selected")
-        self.cache=tk.BooleanVar(value=bool(self.settings.cache_file) or not self.prefs.get("cache_disabled",False));self.recompute=tk.BooleanVar(value=self.settings.recompute);self.autotune=tk.BooleanVar(value=self.settings.autotune);self.mixed=tk.BooleanVar(value=self.settings.mixed)
+        self.cache=tk.BooleanVar(value=bool(self.settings.cache_file) or not self.prefs.get("cache_disabled",False));self.recompute=tk.BooleanVar(value=self.settings.recompute);self.autotune=tk.BooleanVar(value=self.settings.autotune);self.mixed=tk.BooleanVar(value=self.settings.mixed);self.fast=tk.BooleanVar(value=self.settings.fast_path)
         self.paths={k:tk.StringVar(value=self.prefs.get(k,"")) for k in ("train","val","output","resume","initial","tokenizer","prompt","checkpoint")}
         top=ttk.Frame(root,padding=18);top.pack(fill="x")
         ttk.Label(top,text="BIOCOMPUTE",style="Heading.TLabel").pack(side="left")
@@ -78,10 +78,11 @@ class App:
         ttk.Button(bar,text="Stop & checkpoint",command=self.stop).pack(side="left",padx=8)
         ttk.Button(bar,text="Encode corpus…",command=self.encode).pack(side="left",padx=8)
         ttk.Button(bar,text="Load Sinclair YAML…",command=self.yaml).pack(side="left")
-        p=pages["Apex Tech"];self.title(p,"Apex Tech V2","Choose the actual FP32 native dispatch path. No unimplemented switch is presented as functional.")
+        p=pages["Apex Tech"];self.title(p,"Apex Tech V2.1","Choose the actual FP32 native dispatch path. No unimplemented switch is presented as functional.")
         ttk.Checkbutton(p,text="Optimized aligned GEMM (vector / legacy v6 where eligible)",variable=self.opt).pack(anchor="w",pady=12)
         ttk.Label(p,text="Off = scalar direct-transpose reference. Unaligned operations automatically use scalar fallback.",wraplength=820).pack(anchor="w")
         ttk.Checkbutton(p,text="Runtime shape autotune (first-use scalar validation and timing)",variable=self.autotune).pack(anchor="w",pady=8)
+        ttk.Checkbutton(p,text="Apex V2.1 fast path (experimental until physical validation)",variable=self.fast).pack(anchor="w",pady=8)
         ttk.Checkbutton(p,text="Experimental packed FP16 inputs / FP32 accumulation (nonfinite fallback)",variable=self.mixed).pack(anchor="w",pady=8)
         ttk.Label(p,text="Autotune and mixed precision are mutually exclusive. Native FP16 arithmetic, split-K training and wavefront overrides are not enabled.",wraplength=850,foreground=MUTED).pack(anchor="w",pady=20)
         p=pages["Memory"];self.title(p,"Memory manager","Allocation cap includes staging; it is not a measurement of total system VRAM usage.")
@@ -130,7 +131,7 @@ class App:
     def cfg(self):
         defaults=Settings();vals={}
         for k,v in self.vars.items():vals[k]=type(getattr(defaults,k))(v.get())
-        return Settings(**vals,pooled=self.pool.get(),optimized=self.opt.get(),recompute=self.recompute.get(),autotune=self.autotune.get(),mixed=self.mixed.get(),cache_file=str(HOME/f"pipeline-{vals['device']}.bin") if self.cache.get() else "").validate()
+        return Settings(**vals,pooled=self.pool.get(),optimized=self.opt.get(),recompute=self.recompute.get(),autotune=self.autotune.get(),mixed=self.mixed.get(),fast_path=self.fast.get(),cache_file=str(HOME/f"pipeline-{vals['device']}.bin") if self.cache.get() else "").validate()
     def save(self):
         try:
             payload={"engine":asdict(self.cfg()),"paths":{**{k:v.get() for k,v in self.paths.items()},"sensor_id":self.sensor_id.get(),"sensor_name":self.sensor_name.get(),"cache_disabled":not self.cache.get()}}

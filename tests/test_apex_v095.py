@@ -52,6 +52,12 @@ def main():
         rec,rec_log=run("rec",True,extra="recompute=1\n")
         compare(fast,rec)
         assert field(rec_log,"grouped_layers")==0
+        mixed0,_=run("mixed0",False,extra="mixed=1\n")
+        mixed1,_=run("mixed1",True,extra="mixed=1\n")
+        compare(mixed0,mixed1)
+        tuned,tune_log=run("tuned",True,extra="autotune=1\n")
+        compare(fast,tuned)
+        assert "runtime_tune=" in tune_log
     print("Apex v0.9.5 fast path PASS")
 
 if __name__=="__main__":main()

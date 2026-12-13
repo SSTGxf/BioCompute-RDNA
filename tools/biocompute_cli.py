@@ -1,4 +1,4 @@
-"""BioCompute v0.9.4.1 CLI / Control Center process API. No torch in native execution."""
+"""BioCompute v0.9.5 CLI / Control Center process API. No torch in native execution."""
 import argparse
 import array
 import json
@@ -11,8 +11,8 @@ import sys
 import tempfile
 from dataclasses import dataclass, asdict
 
-VERSION = "0.9.4.1"
-APEX = "V2"
+VERSION = "0.9.5"
+APEX = "V2.1"
 
 @dataclass
 class Settings:

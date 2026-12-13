@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(BioComputeRDNA VERSION 0.9.4.1 LANGUAGES CXX)
+project(BioComputeRDNA VERSION 0.9.5 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Vulkan REQUIRED COMPONENTS glslc)
@@ -333,7 +333,7 @@ endforeach()
 add_test(NAME apex_matrix_low_invalid COMMAND biocompute_apex_matrix_low fp8 17 16 32 "${CMAKE_CURRENT_BINARY_DIR}" 0 32 32 3)
 set_tests_properties(apex_matrix_low_invalid PROPERTIES WILL_FAIL TRUE)
 
-foreach(SHADER apex_v2_gemm apex_v2_ops apex_v2_attention apex_v2_vector apex_v2_half)
+foreach(SHADER apex_v2_gemm apex_v2_ops apex_v2_attention apex_v2_vector apex_v2_half apex_v21_attention apex_v21_gemm64)
   add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv"
     COMMAND Vulkan::glslc --target-env=vulkan1.1 -O "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}.comp" VERBATIM)
