@@ -4,7 +4,7 @@
 
 Independent Vulkan compute and language-model training research, focused on the AMD Radeon RX 5700 XT (Navi 10 / RDNA 1). BioCompute combines a native transformer training runtime, a Windows desktop control center and reproducible GPU compute benchmarks. Its first model target is Sinclair from BioLLM.
 
-**Release status: developer preview.** Small-model numerical validation and integration tests have passed on software Vulkan. Full Sinclair training on physical hardware is not yet validated. RX 9070 XT development is frozen; existing experimental RDNA 4 compatibility code is retained.
+**Release status: developer preview.** Small-model numerical validation and integration tests have passed on software Vulkan; v0.9.4 also has collaborator-reported physical RX 5700 XT regression and GEMM results. Full Sinclair training and v0.9.4.1 physical validation remain outstanding. RX 9070 XT development is frozen; existing experimental RDNA 4 compatibility code is retained.
 
 [Download Windows Control Center](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715169/artifacts/16670969199) · [Installation guide](docs/BIOCOMPUTE-V0941.md) · [Apex Tech V2](docs/APEX-TECH-V2.md) · [Validated CI run](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715147)
 
@@ -104,6 +104,31 @@ The [v0.9.4.1 CI run](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/491
 
 The numerical CI uses Mesa Lavapipe software Vulkan. Packaging is not a physical desktop UI or GPU test. These results do not establish full Sinclair correctness, Navi 10 throughput, thermal stability or time to equal validation loss.
 
+### Physical RX 5700 XT validation — December 13, 2026
+
+The collaborator's physical-card evidence is tracked separately from software Vulkan CI.
+
+| BioCompute version | Physical tests passed | Duration |
+|---|---:|---:|
+| v0.9.3 | 75/75 | 21.64 s |
+| v0.9.3.1 | 84/84 | 22.65 s |
+| v0.9.4 / Apex Tech V2 | 88/88 | 24.64 s |
+| v0.9.4.1 | Pending physical validation | — |
+
+**Apex batched GEMM — 1024 cube, batch 16**
+
+| Version | FP32 GFLOP/s | Native FP16 GFLOP/s |
+|---|---:|---:|
+| v0.9.3 | ~1,988 (control) | ~1,699 (config 8) |
+| v0.9.3.1 | Not captured | Not captured |
+| v0.9.4 | 1,942.073 (control) | **2,031.488 (config 28)** |
+
+Both captured releases reportedly passed both precision modes. v0.9.4 FP16 achieved 1.504× its same-run control; FP32 retained the legacy control. The single-dispatch FP32 record remains 1,396.501 GFLOP/s at v0.9.2. These are distinct benchmark categories. The v0.9.3 single-dispatch results were 1,375.869 FP32 and approximately 1,162 native FP16 GFLOP/s.
+
+Temperature, power, sustained clocks, utilization, VRAM usage and overclock status were not captured. Full Sinclair training and matched T4 comparison remain unproven. No additional telemetry installation or endurance run without Seth's explicit authorization.
+
+[Full physical evidence packet, configurations and limitations](docs/RX5700XT-PHYSICAL-EVIDENCE-20261213.md).
+
 ### Historical RX 5700 XT performance
 
 Collaborator-reported historical GEMM measurements recorded in the engineering notes; raw hardware evidence was not independently reproduced.
@@ -173,3 +198,5 @@ Use the linked version-specific notes for exact arguments. No tool automatically
 - [RDNA architecture tuning v0.9.2](docs/RDNA4-V092.md)
 - [Endurance and telemetry v0.9.1](docs/ENDURANCE-V091.md)
 - [RX 5700 XT research and historical benchmarks](docs/RDNA1-5700XT-RESEARCH.md)
+
+- [Physical RX 5700 XT evidence — December 13, 2026](docs/RX5700XT-PHYSICAL-EVIDENCE-20261213.md)
