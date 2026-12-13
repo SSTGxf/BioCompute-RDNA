@@ -28,7 +28,7 @@ class Engine{
     VkInstance instance{};VkDevice dev{};VkQueue queue{};VkPhysicalDeviceProperties prop{};
     VkPhysicalDeviceMemoryProperties mem{};VkCommandPool pool{};VkCommandBuffer cmd{};
     VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
-    VkDescriptorPool dp{};std::array<VkPipeline,73> pipes{};std::vector<Buf> bufs;
+    VkDescriptorPool dp{};std::array<VkPipeline,132> pipes{};std::vector<Buf> bufs;
     VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false;bool matrixEnabled=false;bool useArena=false;std::vector<ArenaBlock> arenas;
     U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{};
 public:
@@ -178,14 +178,15 @@ public:
     }
     // Apex loads only requested candidates, leaving the existing runtime unchanged.
     bool loadApex(const std::filesystem::path& dir,U config,U precision){
-        req(config<18&&precision<3,"Invalid Apex configuration");
-        U depth=8u<<(config/6),wy=4u<<((config/2)%3),sw=config%2;
-        U slot=18+precision*18+config;
+        req(config<36&&precision<3,"Invalid Apex configuration");
+        bool ping=config>=18;U base=config%18;
+        U depth=8u<<(base/6),wy=4u<<((base/2)%3),sw=base%2;
+        U slot=ping?73+precision*18+base:18+precision*18+base;
         if(pipes[slot])return true;
         auto l=prop.limits;
         if((precision==2&&!nativeHalf)||8*wy>l.maxComputeWorkGroupInvocations||wy>l.maxComputeWorkGroupSize[1]
-           ||4*(32*(depth+1)+depth*33)>l.maxComputeSharedMemorySize)return false;
-        auto name="apex_d"+std::to_string(depth)+"_y"+std::to_string(wy)+"_s"+std::to_string(sw)+"_p"+std::to_string(precision)+".spv";
+           ||4*(ping?2:1)*(32*(depth+1)+depth*33)>l.maxComputeSharedMemorySize)return false;
+        auto name=std::string(ping?"apex_ping_d":"apex_d")+std::to_string(depth)+"_y"+std::to_string(wy)+"_s"+std::to_string(sw)+"_p"+std::to_string(precision)+".spv";
         std::ifstream f(dir/name,std::ios::binary|std::ios::ate);req(bool(f),"Missing Apex shader");
         std::streamoff len=f.tellg();req(len>0&&len%4==0&&len<=16*1024*1024,"Invalid shader length");
         std::vector<U> code(size_t(len)/4);f.seekg(0);req(bool(f.read(reinterpret_cast<char*>(code.data()),len)),"Shader read");req(code[0]==0x07230203u,"Shader magic");
@@ -197,12 +198,12 @@ public:
         ck(r,"Apex pipeline");return true;
     }
     void apexGemm(size_t a,size_t b,size_t c,size_t bias,U m,U n,U k,U flags,U config,U precision){
-        req(config<18&&precision<3&&m&&n&&k&&flags<=7&&bool(flags&1)==bool(precision),"Invalid Apex shape/precision");
+        req(config<36&&precision<3&&m&&n&&k&&flags<=7&&bool(flags&1)==bool(precision),"Invalid Apex shape/precision");
         U align=precision?8u:4u;req(n%align==0&&k%align==0,"Apex requires aligned row strides");
         auto bytes=[&](uint64_t elements){return elements*(precision?2u:4u);};
         req(bufs.at(a).size>=bytes(uint64_t(m)*k)&&bufs.at(b).size>=bytes(uint64_t(k)*n)
            &&bufs.at(c).size>=uint64_t(m)*n*4&&(!(flags&2)||bufs.at(bias).size>=uint64_t(n)*4),"Apex buffer size");
-        dispatch(18+precision*18+config,{a,b,c,bias},{m,n,k,flags},(n+31)/32,(m+31)/32);
+        dispatch(config>=18?73+precision*18+config%18:18+precision*18+config,{a,b,c,bias},{m,n,k,flags},(n+31)/32,(m+31)/32);
     }
     void loadMatrix(const std::filesystem::path& dir,U wave){
         req(matrixEnabled&&(wave==32||wave==64),"Matrix path unavailable: not enabled");
