@@ -168,7 +168,7 @@ struct Runtime {
     void batch(const Vec& x,const Vec& y){
         req(x.size()==R&&y.size()==R,"Batch shape");
         for(auto* a:{&x,&y})for(float v:*a)req(std::isfinite(v)&&v>=0&&v<V&&v==std::floor(v),"Invalid token");
-        e.upload(tokens,x);e.upload(targets,y);
+        if(options.fastPath)e.uploadPair(tokens,x,targets,y);else{e.upload(tokens,x);e.upload(targets,y);}
     }
     void forwardBlock(U step,U i,bool propagate,bool own=true){
             auto& x=layers[i];if(own)e.begin();norm(x.x,x.n1,x.a1,x.g1,x.bn1);
@@ -259,7 +259,10 @@ struct Runtime {
         U db,lb;std::memcpy(&db,&drop,4);std::memcpy(&lb,&baseLR,4);
         std::array<U,12> header{0x32435442u,1,B,T,D,A,L,V,db,lb,step,U(params.size())};
         put(header.data(),header.size()*4);put(&dataKey,8);
-        for(auto& p:params)for(auto id:{p.w,p.state}){auto v=e.download(id);for(float x:v)req(std::isfinite(x),"Nonfinite checkpoint");put(v.data(),v.size()*4);}
+        if(options.fastPath){
+            std::vector<size_t> ids;for(auto& p:params){ids.push_back(p.w);ids.push_back(p.state);}
+            e.downloadSequence(ids,[&](const float* v,size_t n){for(size_t i=0;i<n;++i)req(std::isfinite(v[i]),"Nonfinite checkpoint");put(v,n*4);});
+        }else for(auto& p:params)for(auto id:{p.w,p.state}){auto v=e.download(id);for(float x:v)req(std::isfinite(x),"Nonfinite checkpoint");put(v.data(),v.size()*4);}
         f.close();req(bool(f),"Checkpoint close");std::filesystem::rename(temp,path);
     }
     U restore(const std::filesystem::path& path,uint64_t dataKey,bool inference=false){

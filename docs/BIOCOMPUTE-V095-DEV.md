@@ -50,3 +50,8 @@ GPU timestamp profiler; dependency-specific barriers; reusable command graph; fu
 - After the initial training update, known GEMM shapes can use grouped layer submissions even with autotune enabled. Unrecognized shapes fail closed rather than interrupting a grouped command buffer.
 - Native option `profile_gpu=1` enables timestamped synchronous submissions when supported (disabled during autotuning); totals include transfer work and are not summed per-kernel measurements. Zero samples indicate unavailable or disabled profiling. Timing overhead means profiling runs are separate from performance acceptance.
 - Additional cache-reuse and timestamp regression tests; Windows artifact named v0.9.5 candidate.
+
+## Fourth implementation — transfer path
+- One staging submission uploads both token and target batches.
+- Checkpoint readback batches consecutive weights and moment tensors into the existing bounded staging buffer. File byte order, finite checks and atomic final rename are unchanged. This is synchronous bounded readback, not background or asynchronous disk I/O.
+- Native half arithmetic, QKV fusion, full reusable graph, more attention tiling and fine-grained dependency barriers remain follow-on experimental work. Release status remains candidate until physical comparison and final CI.

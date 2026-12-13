@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iomanip>
 #include <sstream>
@@ -458,6 +459,26 @@ public:
         std::memcpy(bufs[stage].map,data.data(),size_t(bytes));begin();
         barrier(VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_HOST_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
         copy(stage,id,bytes);barrier();submit();}
+    void uploadPair(size_t a,const Vec& av,size_t b,const Vec& bv){
+        const VkDeviceSize na=av.size()*4,nb=bv.size()*4;
+        req(a!=b&&na&&nb&&na==bufs.at(a).size&&nb==bufs.at(b).size&&na+nb<=bufs.at(stage).size,"Upload pair mismatch");
+        auto ptr=static_cast<char*>(bufs[stage].map);
+        std::memcpy(ptr,av.data(),size_t(na));std::memcpy(ptr+na,bv.data(),size_t(nb));
+        begin();barrier(VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_HOST_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+        VkBufferCopy ca{0,0,na},cb{na,0,nb};vkCmdCopyBuffer(cmd,bufs[stage].b,bufs[a].b,1,&ca);vkCmdCopyBuffer(cmd,bufs[stage].b,bufs[b].b,1,&cb);barrier();submit();
+    }
+    void downloadSequence(const std::vector<size_t>& ids,const std::function<void(const float*,size_t)>& consume){
+        size_t first=0;while(first<ids.size()){
+            size_t end=first;VkDeviceSize total=0,capacity=bufs.at(stage).size;
+            while(end<ids.size()&&bufs.at(ids[end]).size<=capacity-total){total+=bufs.at(ids[end]).size;++end;}
+            req(end>first,"Checkpoint tensor exceeds readback capacity");
+            begin();barrier();VkDeviceSize offset=0;
+            for(size_t i=first;i<end;++i){auto& b=bufs.at(ids[i]);VkBufferCopy region{0,offset,b.size};vkCmdCopyBuffer(cmd,b.b,bufs[stage].b,1,&region);offset+=b.size;}
+            barrier(VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT);submit();
+            offset=0;for(size_t i=first;i<end;++i){auto bytes=bufs.at(ids[i]).size;Vec v(size_t(bytes/4));std::memcpy(v.data(),static_cast<const char*>(bufs[stage].map)+offset,size_t(bytes));consume(v.data(),v.size());offset+=bytes;}
+            first=end;
+        }
+    }
     Vec download(size_t id){
         auto bytes=bufs.at(id).size;req(bytes<=bufs[stage].size,"Readback too large");begin();barrier();copy(id,stage,bytes);
         barrier(VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT);submit();
