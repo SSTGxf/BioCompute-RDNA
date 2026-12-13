@@ -1,0 +1,13 @@
+#version 450
+layout(local_size_x=64) in;
+layout(std430,set=0,binding=0) readonly buffer A{float a[];};
+layout(std430,set=0,binding=1) writeonly buffer Q{float q[];};
+layout(std430,set=0,binding=2) writeonly buffer K{float k[];};
+layout(std430,set=0,binding=3) writeonly buffer V{float v[];};
+layout(push_constant) uniform Params{uint m,n,unused,flags;}p;
+void main(){
+ for(uint i=gl_GlobalInvocationID.x;i<p.m*p.n;i+=gl_NumWorkGroups.x*64u){
+  uint row=i/p.n,col=i%p.n,base=row*(3u*p.n)+col;
+  q[i]=a[base];k[i]=a[base+p.n];v[i]=a[base+2u*p.n];
+ }
+}

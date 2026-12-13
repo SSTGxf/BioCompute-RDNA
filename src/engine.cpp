@@ -30,7 +30,7 @@ class Engine{
     VkInstance instance{};VkDevice dev{};VkQueue queue{};VkPhysicalDeviceProperties prop{};
     VkPhysicalDeviceMemoryProperties mem{};VkCommandPool pool{};VkCommandBuffer cmd{};
     VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
-    VkDescriptorPool dp{};std::array<VkPipeline,139> pipes{};std::vector<Buf> bufs;
+    VkDescriptorPool dp{};std::array<VkPipeline,141> pipes{};std::vector<Buf> bufs;
     VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false;bool matrixEnabled=false;U matrixFormat=0,matrixDepth=16;bool useArena=false;std::vector<ArenaBlock> arenas;std::array<AsyncSlot,2> asyncSlots{};U asyncIndex{};
     uint64_t syncSubmissions=0,gpuSamples=0; double syncWallMs=0,gpuWallMs=0;bool profileGpu=false;
     U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{},allocationLimit=std::numeric_limits<VkDeviceSize>::max();std::filesystem::path cachePath;
@@ -400,6 +400,7 @@ public:
     void barrier(VkPipelineStageFlags src=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VkPipelineStageFlags dst=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VkAccessFlags sa=VK_ACCESS_MEMORY_WRITE_BIT,VkAccessFlags da=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT){
         VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};b.srcAccessMask=sa;b.dstAccessMask=da;vkCmdPipelineBarrier(cmd,src,dst,0,1,&b,0,nullptr,0,nullptr);}
     void copy(size_t a,size_t b,VkDeviceSize bytes){req(a!=b&&bytes<=bufs.at(a).size&&bytes<=bufs.at(b).size,"Invalid copy");VkBufferCopy c{0,0,bytes};vkCmdCopyBuffer(cmd,bufs[a].b,bufs[b].b,1,&c);}
+    void copyAt(size_t a,size_t b,VkDeviceSize bytes,VkDeviceSize offset){req(a!=b&&bytes<=bufs.at(a).size&&offset<=bufs.at(b).size&&bytes<=bufs.at(b).size-offset,"Invalid offset copy");VkBufferCopy c{0,offset,bytes};vkCmdCopyBuffer(cmd,bufs[a].b,bufs[b].b,1,&c);}
     void poison(size_t i){vkCmdFillBuffer(cmd,bufs.at(i).b,0,VK_WHOLE_SIZE,0x7fc00000u);}
     void startTime(){if(query){vkCmdResetQueryPool(cmd,query,0,2);vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,query,0);}}
     void endTime(){if(query)vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,query,1);}

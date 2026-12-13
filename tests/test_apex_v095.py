@@ -67,6 +67,12 @@ def main():
         prof,prof_log=run("prof",True,extra="profile_gpu=1\n")
         compare(fast,prof)
         assert field(prof_log,"profile_gpu_samples")>=0 and field(prof_log,"profile_gpu_ms")>=0
+        qkv,_=run("qkv",True,extra="fused_qkv=1\n")
+        compare(fast,qkv)
+        native,native_log=run("native",True,extra="mixed=1\nnative_half=1\n")
+        assert field(native_log,"native_half_active") in (0,1)
+        if field(native_log,"native_half_active")==0:compare(mixed1,native)
+        else:assert abs(field(native_log,"validation_loss")-field(log,"validation_loss"))<.05
     print("Apex v0.9.5 fast path PASS")
 
 if __name__=="__main__":main()

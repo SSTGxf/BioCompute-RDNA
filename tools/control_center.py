@@ -40,7 +40,7 @@ class App:
         self.vars={k:tk.StringVar(value=str(getattr(self.settings,k))) for k in FIELDS}
         self.pool=tk.BooleanVar(value=self.settings.pooled);self.opt=tk.BooleanVar(value=self.settings.optimized)
         self.sensor_id=tk.StringVar(value=self.prefs.get("sensor_id",""));self.sensor_name=tk.StringVar(value=self.prefs.get("sensor_name",""));self.sensor_status=tk.StringVar(value="No sensor adapter selected")
-        self.cache=tk.BooleanVar(value=bool(self.settings.cache_file) or not self.prefs.get("cache_disabled",False));self.recompute=tk.BooleanVar(value=self.settings.recompute);self.autotune=tk.BooleanVar(value=self.settings.autotune);self.mixed=tk.BooleanVar(value=self.settings.mixed);self.fast=tk.BooleanVar(value=self.settings.fast_path)
+        self.cache=tk.BooleanVar(value=bool(self.settings.cache_file) or not self.prefs.get("cache_disabled",False));self.recompute=tk.BooleanVar(value=self.settings.recompute);self.autotune=tk.BooleanVar(value=self.settings.autotune);self.mixed=tk.BooleanVar(value=self.settings.mixed);self.fast=tk.BooleanVar(value=self.settings.fast_path);self.qkv=tk.BooleanVar(value=self.settings.fused_qkv);self.nativehalf=tk.BooleanVar(value=self.settings.native_half);self.gpuprof=tk.BooleanVar(value=self.settings.profile_gpu)
         self.paths={k:tk.StringVar(value=self.prefs.get(k,"")) for k in ("train","val","output","resume","initial","tokenizer","prompt","checkpoint")}
         top=ttk.Frame(root,padding=18);top.pack(fill="x")
         ttk.Label(top,text="BIOCOMPUTE",style="Heading.TLabel").pack(side="left")
@@ -84,7 +84,10 @@ class App:
         ttk.Checkbutton(p,text="Runtime shape autotune (first-use scalar validation and timing)",variable=self.autotune).pack(anchor="w",pady=8)
         ttk.Checkbutton(p,text="Apex V2.1 fast path (experimental until physical validation)",variable=self.fast).pack(anchor="w",pady=8)
         ttk.Checkbutton(p,text="Experimental packed FP16 inputs / FP32 accumulation (nonfinite fallback)",variable=self.mixed).pack(anchor="w",pady=8)
-        ttk.Label(p,text="Autotune and mixed precision are mutually exclusive. Native FP16 arithmetic, split-K training and wavefront overrides are not enabled.",wraplength=850,foreground=MUTED).pack(anchor="w",pady=20)
+        ttk.Checkbutton(p,text="Experimental combined QKV projection (requires fast path)",variable=self.qkv).pack(anchor="w",pady=4)
+        ttk.Checkbutton(p,text="Experimental native FP16 products (requires mixed precision)",variable=self.nativehalf).pack(anchor="w",pady=4)
+        ttk.Checkbutton(p,text="GPU timestamp profiling (not for speed comparisons)",variable=self.gpuprof).pack(anchor="w",pady=4)
+        ttk.Label(p,text="Autotune and mixed precision are mutually exclusive. Native FP16 products require device support; split-K training and wavefront overrides remain unavailable.",wraplength=850,foreground=MUTED).pack(anchor="w",pady=20)
         p=pages["Memory"];self.title(p,"Memory manager","Allocation cap includes staging; it is not a measurement of total system VRAM usage.")
         self.field_grid(p,("budget_mib",),1)
         ttk.Checkbutton(p,text="Enable device-local pooled allocation",variable=self.pool).pack(anchor="w",pady=12)
@@ -131,7 +134,7 @@ class App:
     def cfg(self):
         defaults=Settings();vals={}
         for k,v in self.vars.items():vals[k]=type(getattr(defaults,k))(v.get())
-        return Settings(**vals,pooled=self.pool.get(),optimized=self.opt.get(),recompute=self.recompute.get(),autotune=self.autotune.get(),mixed=self.mixed.get(),fast_path=self.fast.get(),cache_file=str(HOME/f"pipeline-{vals['device']}.bin") if self.cache.get() else "").validate()
+        return Settings(**vals,pooled=self.pool.get(),optimized=self.opt.get(),recompute=self.recompute.get(),autotune=self.autotune.get(),mixed=self.mixed.get(),fast_path=self.fast.get(),fused_qkv=self.qkv.get(),native_half=self.nativehalf.get(),profile_gpu=self.gpuprof.get(),cache_file=str(HOME/f"pipeline-{vals['device']}.bin") if self.cache.get() else "").validate()
     def save(self):
         try:
             payload={"engine":asdict(self.cfg()),"paths":{**{k:v.get() for k,v in self.paths.items()},"sensor_id":self.sensor_id.get(),"sensor_name":self.sensor_name.get(),"cache_disabled":not self.cache.get()}}

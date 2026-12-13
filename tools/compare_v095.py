@@ -49,13 +49,16 @@ def main():
     def save():report.write_text(json.dumps(evidence,indent=2),encoding="utf-8")
     def run(label,build,fast,old=False):
         s=Settings(**asdict(cfg));s.build=str(build.resolve());s.fast_path=fast
+        s.fused_qkv=cfg.fused_qkv and fast
+        # Native half is compared only against the same candidate runtime with identical arithmetic.
+        if old and s.native_half:raise ValueError("v0.9.4.1 has no native-half training path")
         # Cache warmth and profiling must not differ across the A/B test.
         s.cache_file=""
         checkpoint=out/(label+".bin");options=out/(label+".opts")
         cmd=train_command(s,a.train,a.val,checkpoint,options,initial=a.initial)
         if old:
             options.write_text("".join(line for line in options.read_text().splitlines(keepends=True)
-                                       if not line.startswith(("fast_path=","profile_gpu="))),encoding="utf-8")
+                                       if not line.startswith(("fast_path=","profile_gpu=","fused_qkv=","native_half="))),encoding="utf-8")
         start=time.perf_counter()
         with (out/(label+".log")).open("w",encoding="utf-8") as log:
             result=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT)
@@ -71,7 +74,7 @@ def main():
                       checkpoint_bytes=checkpoint.stat().st_size,checkpoint_sha256=sha(checkpoint),
                       training_wall_s=field(log,"training_wall_seconds",True),
                       runtime_reported_wall_s=field(log,"training_wall_seconds_including_validation",True),
-                      precision_fallback="precision_fallback=fp32" in log)
+                      precision_fallback="precision_fallback=fp32" in log,native_half_active=field(log,"native_half_active",True))
         for key in ("profile_batch_s","profile_forward_s","profile_backward_s","profile_optimizer_s","profile_checkpoint_s","profile_sync_submissions"):
             record[key]=field(log,key,True)
         save();return record
@@ -83,7 +86,7 @@ def main():
         else:b=run(*control);c=run(*candidate)
         pairs.append({"speedup":c["process_tokens_per_s"]/b["process_tokens_per_s"],
                       "validation_delta":c["validation_loss"]-b["validation_loss"],
-                      "precision_matched":not(b["precision_fallback"] or c["precision_fallback"])})
+                      "precision_matched":not(b["precision_fallback"] or c["precision_fallback"]) and (not cfg.native_half or b["native_half_active"]==c["native_half_active"]==1)})
     evidence["pairs"]=pairs
     evidence["validation_gate"]=all(abs(x["validation_delta"])<=a.validation_delta and x["precision_matched"] for x in pairs)
     evidence["note"]="Process wall time includes setup, checkpointing and final validation. Old runtime's internal timer excludes final validation/checkpoint. Results are not independently verified hardware evidence."
