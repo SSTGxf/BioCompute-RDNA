@@ -1,4 +1,4 @@
-# BioCompute-RDNA v0.9.4
+# BioCompute-RDNA v0.9.4.1
 
 **Apex Tech V2** — native training technology generation 2. RX 5700 XT is the primary development target; RX 9070 XT development is frozen.
 
@@ -245,3 +245,10 @@ existing full BioGPT bridge and training defaults remain unchanged.
 Apex Tech is versioned separately from the BioCompute software. This release introduces Apex Tech V2, a native multilayer multihead Sinclair-style FP32 Vulkan runtime, direct-transpose vector GEMM, tied embeddings, dropout, affine normalization, gradient clipping, Sinclair AdamW, token corpus input and native resume checkpoints. The earlier integration bridge remains unchanged.
 
 See [Apex Tech V2 architecture and validation protocol](docs/APEX-TECH-V2.md) for commands, numerical requirements, remaining work and physical hardware gates. Full-scale Sinclair and physical performance are not yet verified.
+
+
+## BioCompute v0.9.4.1 — Native Integration and Control Center V1
+
+Apex Tech remains V2. Adds a functional Windows Control Center, native CLI, Sinclair YAML/BPE integration, optional offline checkpoint weight migration, scheduled training, accumulation, activation recomputation, safe stop/checkpoint, greedy native generation, runtime shape tuning, experimental packed FP16/FP32 GEMMs, allocation caps, compilation cache and hardware inventory/telemetry.
+
+[Installation, architecture and remaining physical validation gates](docs/BIOCOMPUTE-V0941.md). The Windows Control Center workflow packages the UI executable; the local packaging script combines it with a native Windows engine build. Developer preview, not v1.0.
