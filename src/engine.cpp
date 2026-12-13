@@ -31,7 +31,7 @@ class Engine{
     VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
     VkDescriptorPool dp{};std::array<VkPipeline,139> pipes{};std::vector<Buf> bufs;
     VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false;bool matrixEnabled=false;U matrixFormat=0,matrixDepth=16;bool useArena=false;std::vector<ArenaBlock> arenas;std::array<AsyncSlot,2> asyncSlots{};U asyncIndex{};
-    uint64_t syncSubmissions=0; double syncWallMs=0;
+    uint64_t syncSubmissions=0,gpuSamples=0; double syncWallMs=0,gpuWallMs=0;bool profileGpu=false;
     U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{},allocationLimit=std::numeric_limits<VkDeviceSize>::max();std::filesystem::path cachePath;
 public:
     Engine()=default;Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
@@ -343,6 +343,10 @@ public:
     U v2Groups(uint64_t count,U group=64)const{return U(std::min<uint64_t>({(count+group-1)/group,4096,prop.limits.maxComputeWorkGroupCount[0]}));}
     void setDescriptorReuse(bool on){reuseDescriptors=on;}
     uint64_t submissionCount()const{return syncSubmissions;}
+    void setGpuProfiling(bool enabled){profileGpu=enabled&&query;}
+    uint64_t gpuSampleCount()const{return gpuSamples;}
+    double gpuElapsedMs()const{return gpuWallMs;}
+    std::string tuningIdentity()const{std::ostringstream s;s<<prop.vendorID<<':'<<prop.deviceID<<':'<<prop.driverVersion<<':'<<prop.apiVersion;for(auto b:prop.pipelineCacheUUID)s<<':'<<unsigned(b);return s.str();}
     double submissionWallMs()const{return syncWallMs;}
     size_t alloc(VkDeviceSize size,bool host=false){
         req(size>0&&size%4==0&&(host||size<=prop.limits.maxStorageBufferRange),"Invalid buffer size");
@@ -391,7 +395,7 @@ public:
         return bufs.size()-1;
     }
     size_t floats(size_t n){return alloc(VkDeviceSize(n)*4);}
-    void begin(){descriptors.clear();ck(vkResetCommandBuffer(cmd,0),"reset command");ck(vkResetDescriptorPool(dev,dp,0),"reset descriptors");VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};ck(vkBeginCommandBuffer(cmd,&bi),"begin");}
+    void begin(){descriptors.clear();ck(vkResetCommandBuffer(cmd,0),"reset command");ck(vkResetDescriptorPool(dev,dp,0),"reset descriptors");VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};ck(vkBeginCommandBuffer(cmd,&bi),"begin");if(profileGpu)startTime();}
     void barrier(VkPipelineStageFlags src=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VkPipelineStageFlags dst=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VkAccessFlags sa=VK_ACCESS_MEMORY_WRITE_BIT,VkAccessFlags da=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT){
         VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};b.srcAccessMask=sa;b.dstAccessMask=da;vkCmdPipelineBarrier(cmd,src,dst,0,1,&b,0,nullptr,0,nullptr);}
     void copy(size_t a,size_t b,VkDeviceSize bytes){req(a!=b&&bytes<=bufs.at(a).size&&bytes<=bufs.at(b).size,"Invalid copy");VkBufferCopy c{0,0,bytes};vkCmdCopyBuffer(cmd,bufs[a].b,bufs[b].b,1,&c);}
@@ -399,7 +403,8 @@ public:
     void startTime(){if(query){vkCmdResetQueryPool(cmd,query,0,2);vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,query,0);}}
     void endTime(){if(query)vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,query,1);}
     std::array<double,2> submit(bool timed=false){
-        ck(vkEndCommandBuffer(cmd),"end");return replay(timed);
+        if(profileGpu)endTime();ck(vkEndCommandBuffer(cmd),"end");auto result=replay(timed||profileGpu);
+        if(profileGpu&&result[1]>=0){++gpuSamples;gpuWallMs+=result[1];}return result;
     }
     // Caller must not reset command pool/descriptors or destroy buffers between replays.
     std::array<double,2> replay(bool timed=false){

@@ -44,3 +44,9 @@ GPU timestamp profiler; dependency-specific barriers; reusable command graph; fu
 - 64x32 direct-transpose FP32 GEMM candidate joins correctness-gated runtime autotuning; not selected by default.
 - Control Center fast-path toggle and candidate version metadata. Additional mixed and tuned parity tests.
 - Still open: physical validation, native half arithmetic, persistent winner cache, full graph replay, remaining attention tiling, checkpoint I/O and GPU-specific timestamp profiling. No claim of completion or measured speedup until evidence.
+
+## Third implementation — tuning and measurement
+- A device/driver and shader-content keyed winner cache is saved alongside the pipeline cache. Each reused candidate is checked against the scalar FP32 implementation on first use; invalid winners are retuned. Cache is optional and only applies to fast-path FP32 autotuning.
+- After the initial training update, known GEMM shapes can use grouped layer submissions even with autotune enabled. Unrecognized shapes fail closed rather than interrupting a grouped command buffer.
+- Native option `profile_gpu=1` enables timestamped synchronous submissions when supported (disabled during autotuning); totals include transfer work and are not summed per-kernel measurements. Zero samples indicate unavailable or disabled profiling. Timing overhead means profiling runs are separate from performance acceptance.
+- Additional cache-reuse and timestamp regression tests; Windows artifact named v0.9.5 candidate.

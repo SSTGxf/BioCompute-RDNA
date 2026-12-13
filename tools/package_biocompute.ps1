@@ -16,5 +16,6 @@ try {
     Copy-Item (Join-Path $Build "*.spv") $Output -Force
     Copy-Item "dist/BioCompute-Control-Center.exe" $Output -Force
     Copy-Item "docs/BIOCOMPUTE-V0941.md" $Output -Force
+    Copy-Item "docs/BIOCOMPUTE-V095-DEV.md" $Output -Force
     Write-Host "Package: $Output (select this folder as Build/shader directory)"
 } finally { Pop-Location }

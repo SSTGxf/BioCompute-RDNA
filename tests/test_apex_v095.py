@@ -55,9 +55,18 @@ def main():
         mixed0,_=run("mixed0",False,extra="mixed=1\n")
         mixed1,_=run("mixed1",True,extra="mixed=1\n")
         compare(mixed0,mixed1)
-        tuned,tune_log=run("tuned",True,extra="autotune=1\n")
+        cache=root/"pipeline.bin"
+        tune_opts=f"autotune=1\ncache_file={cache}\n"
+        tuned,tune_log=run("tuned",True,extra=tune_opts)
         compare(fast,tuned)
         assert "runtime_tune=" in tune_log
+        assert pathlib.Path(str(cache)+".winners").is_file()
+        reused,reuse_log=run("reused",True,extra=tune_opts)
+        compare(tuned,reused)
+        assert "runtime_tune_cache_hit=" in reuse_log
+        prof,prof_log=run("prof",True,extra="profile_gpu=1\n")
+        compare(fast,prof)
+        assert field(prof_log,"profile_gpu_samples")>=0 and field(prof_log,"profile_gpu_ms")>=0
     print("Apex v0.9.5 fast path PASS")
 
 if __name__=="__main__":main()

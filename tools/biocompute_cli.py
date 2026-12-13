@@ -41,6 +41,7 @@ class Settings:
     autotune: bool = False
     mixed: bool = False
     fast_path: bool = False
+    profile_gpu: bool = False
     cache_file: str = ""
 
     def validate(self):
@@ -56,7 +57,7 @@ class Settings:
             v=getattr(self,key)
             if not math.isfinite(v) or not lo<=v<=hi: raise ValueError(f"Invalid {key}")
         if self.warmup>self.schedule: raise ValueError("Warmup exceeds schedule horizon")
-        if any(type(getattr(self,k)) is not bool for k in ("pooled","optimized","recompute","autotune","mixed","fast_path")) or (self.autotune and self.mixed): raise ValueError("Invalid kernel/pool toggle or conflicting mixed/autotune modes")
+        if any(type(getattr(self,k)) is not bool for k in ("pooled","optimized","recompute","autotune","mixed","fast_path","profile_gpu")) or (self.autotune and self.mixed): raise ValueError("Invalid kernel/pool toggle or conflicting mixed/autotune modes")
         return self
 
 def exe(s,name):
@@ -75,7 +76,7 @@ def native(s):
 
 def options_file(s,path,initial="",stop=""):
     s.validate()
-    values={k:getattr(s,k) for k in ("accumulation","warmup","schedule","min_lr","decay","clip","interval","budget_mib","pooled","optimized","recompute","autotune","mixed","fast_path")}
+    values={k:getattr(s,k) for k in ("accumulation","warmup","schedule","min_lr","decay","clip","interval","budget_mib","pooled","optimized","recompute","autotune","mixed","fast_path","profile_gpu")}
     if s.cache_file: values["cache_file"]=str(Path(s.cache_file).resolve())
     if initial: values["initial_weights"]=str(Path(initial).resolve())
     if stop: values["stop_file"]=str(Path(stop).resolve())
