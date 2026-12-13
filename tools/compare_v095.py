@@ -44,6 +44,7 @@ def main():
     cfg=Settings(**json.loads(a.settings.read_text(encoding="utf-8")))
     cfg.steps=a.steps
     cfg.profile_gpu=False;cfg.profile_kernels=False
+    if cfg.dynamic_scale:p.error('Adaptive precision requires a separate experiment; not a matched FP32 performance comparison')
     if a.v22_experiment:
         if a.control_build or a.matrix_experiment or cfg.rdna4 or cfg.matrix:p.error('V2.2 experiment requires same build and non-RDNA4 profile')
         cfg.fast_path=True;cfg.v22=a.v22_experiment!='checkpoint';cfg.async_checkpoint=a.v22_experiment in ('checkpoint','both','full');cfg.deep_v22=a.v22_experiment in ('deep','graph','full');cfg.graph_replay=a.v22_experiment in ('graph','full')
@@ -72,7 +73,7 @@ def main():
         cmd=train_command(s,a.train,a.val,checkpoint,options,initial=a.initial)
         if old:
             options.write_text("".join(line for line in options.read_text().splitlines(keepends=True)
-                                       if not line.startswith(("fast_path=","profile_gpu=","fused_qkv=","native_half=","rdna4=","matrix=","matrix_wave=","v22=","async_checkpoint=","deep_v22=","graph_replay=","profile_kernels="))),encoding="utf-8")
+                                       if not line.startswith(("fast_path=","profile_gpu=","fused_qkv=","native_half=","rdna4=","matrix=","matrix_wave=","v22=","async_checkpoint=","deep_v22=","graph_replay=","profile_kernels=","dynamic_scale="))),encoding="utf-8")
         start=time.perf_counter()
         with (out/(label+".log")).open("w",encoding="utf-8") as log:
             result=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT)
@@ -89,7 +90,7 @@ def main():
                       training_wall_s=field(log,"training_wall_seconds",True),
                       runtime_reported_wall_s=field(log,"training_wall_seconds_including_validation",True),
                       precision_fallback="precision_fallback=fp32" in log,native_half_active=field(log,"native_half_active",True),matrix_active=field(log,"matrix_active",True),matrix_calls=field(log,"matrix_calls",True),matrix_shape_fallbacks=field(log,"matrix_shape_fallbacks",True))
-        for key in ("profile_batch_s","profile_forward_s","profile_backward_s","profile_optimizer_s","profile_checkpoint_s","profile_sync_submissions","end_to_end_tokens_per_second","qkv_backward_calls","async_snapshots","checkpoint_snapshot_s","checkpoint_disk_s","checkpoint_wait_s","graph_records","graph_replays","activation_aliases"):
+        for key in ("profile_batch_s","profile_forward_s","profile_backward_s","profile_optimizer_s","profile_checkpoint_s","profile_sync_submissions","end_to_end_tokens_per_second","qkv_backward_calls","async_snapshots","checkpoint_snapshot_s","checkpoint_disk_s","checkpoint_wait_s","graph_records","graph_replays","activation_aliases","direct_snapshots","small_uploads","loss_scale","loss_scale_retries"):
             record[key]=field(log,key,True)
         save();return record
     pairs=[]

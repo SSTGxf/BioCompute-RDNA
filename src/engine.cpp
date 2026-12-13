@@ -32,7 +32,7 @@ class Engine{
     VkFence fence{};VkQueryPool query{},kernelQuery{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
     VkDescriptorPool dp{};std::array<VkPipeline,152> pipes{};std::vector<Buf> bufs;
     VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false,persistentDescriptors=false;uint64_t descriptorHits=0,descriptorAllocations=0;U descriptorCapacity=256;bool graphDescriptors=false;std::map<uint64_t,VkCommandBuffer> graphs;uint64_t graphRecords=0,graphReplays=0;bool matrixEnabled=false;U matrixFormat=0,matrixDepth=16;bool useArena=false;std::vector<ArenaBlock> arenas;std::array<AsyncSlot,2> asyncSlots{};U asyncIndex{};
-    uint64_t syncSubmissions=0,gpuSamples=0; double syncWallMs=0,gpuWallMs=0;bool profileGpu=false,profileKernels=false;std::vector<U> kernelTrace;std::map<U,std::pair<uint64_t,double>> kernelTotals;
+    uint64_t syncSubmissions=0,gpuSamples=0,smallUploads=0; double syncWallMs=0,gpuWallMs=0;bool profileGpu=false,profileKernels=false;std::vector<U> kernelTrace;std::map<U,std::pair<uint64_t,double>> kernelTotals;
     U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{},allocationLimit=std::numeric_limits<VkDeviceSize>::max();std::filesystem::path cachePath;
 public:
     Engine()=default;Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
@@ -360,7 +360,7 @@ public:
     double gpuElapsedMs()const{return gpuWallMs;}
     std::string tuningIdentity()const{std::ostringstream s;s<<prop.vendorID<<':'<<prop.deviceID<<':'<<prop.driverVersion<<':'<<prop.apiVersion;for(auto b:prop.pipelineCacheUUID)s<<':'<<unsigned(b);return s.str();}
     double submissionWallMs()const{return syncWallMs;}
-    size_t alloc(VkDeviceSize size,bool host=false,bool preferCached=false){
+    size_t alloc(VkDeviceSize size,bool host=false,bool preferCached=false,bool requireCached=false){
         req(size>0&&size%4==0&&(host||size<=prop.limits.maxStorageBufferRange),"Invalid buffer size");
         bufs.emplace_back();auto& b=bufs.back();b.size=size;
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};bi.size=size;bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;bi.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -371,9 +371,10 @@ public:
         VkBufferMemoryRequirementsInfo2 ri{VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2};ri.buffer=b.b;
         vkGetBufferMemoryRequirements2(dev,&ri,&mr2);auto mr=mr2.memoryRequirements;
         VkMemoryPropertyFlags flags=host?(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT):VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        if(requireCached)flags|=VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
         U type=mem.memoryTypeCount;
         for(U i=0;i<mem.memoryTypeCount;++i)if((mr.memoryTypeBits&(1u<<i))&&(mem.memoryTypes[i].propertyFlags&flags)==flags){
-            if(type==mem.memoryTypeCount||(!host&&(mem.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)&&!(mem.memoryTypes[i].propertyFlags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))||(host&&preferCached&&!(mem.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_HOST_CACHED_BIT)&&(mem.memoryTypes[i].propertyFlags&VK_MEMORY_PROPERTY_HOST_CACHED_BIT)))type=i;}
+            if(type==mem.memoryTypeCount||(!host&&(mem.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)&&!(mem.memoryTypes[i].propertyFlags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))||(host&&preferCached&&!(mem.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_HOST_CACHED_BIT)&&(mem.memoryTypes[i].propertyFlags&VK_MEMORY_PROPERTY_HOST_CACHED_BIT))||(host&&requireCached&&(mem.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)&&!(mem.memoryTypes[i].propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)))type=i;}
         req(type<mem.memoryTypeCount,"Required memory type unavailable");
         b.memoryType=type;
         VkDeviceSize offset=0;
@@ -407,6 +408,20 @@ public:
         return bufs.size()-1;
     }
     size_t floats(size_t n){return alloc(VkDeviceSize(n)*4);}
+    size_t tryCheckpointStage(VkDeviceSize bytes){
+        if(bytes>allocationLimit-allocated)return 0;
+        const auto oldCount=bufs.size();const auto oldAllocated=allocated;
+        try{return alloc(bytes,true,true,true);}catch(const std::exception& ex){
+            if(bufs.size()>oldCount){auto& b=bufs.back();if(b.map)vkUnmapMemory(dev,b.m);if(b.b)vkDestroyBuffer(dev,b.b,nullptr);if(b.m)vkFreeMemory(dev,b.m,nullptr);bufs.pop_back();allocated=oldAllocated;}
+            std::cout<<"direct_checkpoint_fallback="<<ex.what()<<"\n";return 0;
+        }
+    }
+    const void* downloadIntoStage(const std::vector<size_t>& ids,size_t dest){
+        req(dest!=stage&&bufs.at(dest).map,"Invalid checkpoint staging buffer");VkDeviceSize offset=0;begin();barrier();
+        for(size_t id:ids){auto& b=bufs.at(id);req(id!=dest&&offset<=bufs.at(dest).size&&b.size<=bufs.at(dest).size-offset,"Checkpoint staging capacity");VkBufferCopy region{0,offset,b.size};vkCmdCopyBuffer(cmd,b.b,bufs[dest].b,1,&region);offset+=b.size;}
+        req(offset==bufs.at(dest).size,"Checkpoint staging size");barrier(VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT);submit();return bufs.at(dest).map;
+    }
+    uint64_t smallUploadCount()const{return smallUploads;}
     void begin(){ck(vkResetCommandBuffer(cmd,0),"reset command");
         if(!graphDescriptors&&(!persistentDescriptors||descriptors.size()>descriptorCapacity-256)){descriptors.clear();ck(vkResetDescriptorPool(dev,dp,0),"reset descriptors");}VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};ck(vkBeginCommandBuffer(cmd,&bi),"begin");if(profileGpu)startTime();if(profileKernels){kernelTrace.clear();vkCmdResetQueryPool(cmd,kernelQuery,0,2048);}}
     void barrier(VkPipelineStageFlags src=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VkPipelineStageFlags dst=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VkAccessFlags sa=VK_ACCESS_MEMORY_WRITE_BIT,VkAccessFlags da=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT){
@@ -456,19 +471,23 @@ public:
     void waitUploads(){
         for(auto& slot:asyncSlots)if(slot.pending){ck(vkWaitForFences(dev,1,&slot.fence,VK_TRUE,UINT64_MAX),"async upload wait");slot.pending=false;}
     }
-    void uploadAsync(size_t id,const Vec& data){
-        VkDeviceSize bytes=data.size()*4;
-        req(bytes&&bytes==bufs.at(id).size&&bytes<=bufs.at(stage).size&&!bufs.at(id).map,"Async upload mismatch");
+    void uploadAsync(size_t id,const Vec& data){uploadAsyncGroup({{id,&data}},false);}
+    void uploadSmallAsync(const std::vector<std::pair<size_t,const Vec*>>& items){uploadAsyncGroup(items,true);++smallUploads;}
+    void uploadAsyncGroup(const std::vector<std::pair<size_t,const Vec*>>& items,bool small){
+        VkDeviceSize bytes=0;req(!items.empty(),"Empty async upload");
+        for(const auto& item:items){auto n=item.second->size()*4;req(n&&n==bufs.at(item.first).size&&n<=bufs.at(stage).size-bytes&&!bufs.at(item.first).map,"Async upload mismatch");bytes+=n;}
+        if(small)req(bytes<=16384,"Small upload capacity");
         auto& slot=asyncSlots[asyncIndex++%asyncSlots.size()];
         if(slot.pending){ck(vkWaitForFences(dev,1,&slot.fence,VK_TRUE,UINT64_MAX),"async slot wait");slot.pending=false;}
         if(!slot.command){
-            slot.staging=alloc(bufs.at(stage).size,true);
+            slot.staging=alloc(small?16384:bufs.at(stage).size,true);
             VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
             ca.commandPool=pool;ca.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ca.commandBufferCount=1;
             ck(vkAllocateCommandBuffers(dev,&ca,&slot.command),"async command");
             VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};ck(vkCreateFence(dev,&fi,nullptr,&slot.fence),"async fence");
         }
-        std::memcpy(bufs.at(slot.staging).map,data.data(),size_t(bytes));
+        req(bytes<=bufs.at(slot.staging).size,"Async slot capacity");VkDeviceSize offset=0;
+        for(const auto& item:items){auto n=item.second->size()*4;std::memcpy(static_cast<char*>(bufs.at(slot.staging).map)+offset,item.second->data(),n);offset+=n;}
         ck(vkResetCommandBuffer(slot.command,0),"async reset");
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         ck(vkBeginCommandBuffer(slot.command,&bi),"async begin");
@@ -476,8 +495,7 @@ public:
         pre.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT|VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
         pre.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
         vkCmdPipelineBarrier(slot.command,VK_PIPELINE_STAGE_HOST_BIT|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&pre,0,nullptr,0,nullptr);
-        VkBufferCopy region{0,0,bytes};
-        vkCmdCopyBuffer(slot.command,bufs.at(slot.staging).b,bufs.at(id).b,1,&region);
+        offset=0;for(const auto& item:items){auto n=item.second->size()*4;VkBufferCopy region{offset,0,n};vkCmdCopyBuffer(slot.command,bufs.at(slot.staging).b,bufs.at(item.first).b,1,&region);offset+=n;}
         VkMemoryBarrier post{VK_STRUCTURE_TYPE_MEMORY_BARRIER};post.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
         post.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
         vkCmdPipelineBarrier(slot.command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,1,&post,0,nullptr,0,nullptr);

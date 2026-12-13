@@ -100,6 +100,17 @@ def main():
         kp,kplog=run("kernel_profile",True,extra="v22=1\ndeep_v22=1\nprofile_kernels=1\n")
         compare(deep,kp)
         if field(kplog,"kernel_profiling_active"):assert "kernel_profile_id=" in kplog
+        assert field(graph_log,"small_uploads")>0
+        assert 0<=field(graph_log,"direct_snapshots")<=field(graph_log,"async_snapshots")
+        scale_opts="v22=1\nmixed=1\ndynamic_scale=1\nasync_checkpoint=1\n"
+        scaled,scaled_log=run("scaled",True,extra=scale_opts)
+        assert struct.unpack_from("<I",scaled.read_bytes(),4)[0]==2
+        assert struct.unpack_from("<I",scaled.read_bytes(),len(scaled.read_bytes())-16)[0]==0x53434c32
+        assert abs(field(scaled_log,"validation_loss")-field(log,"validation_loss"))<.05
+        scale_resumed,scale_log=run("scale_resumed",True,resume=root/"scaled.bin.step1",extra=scale_opts)
+        compare(scaled,scale_resumed)
+        assert scaled.read_bytes()[-16:]==scale_resumed.read_bytes()[-16:]
+        assert "loss_scale_restored=" in scale_log
     print("Apex v0.9.5 and v0.9.6 fast path PASS")
 
 if __name__=="__main__":main()
