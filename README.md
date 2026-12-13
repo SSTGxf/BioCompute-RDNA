@@ -1,4 +1,6 @@
-# BioCompute-RDNA v0.9.3.1
+# BioCompute-RDNA v0.9.4
+
+**Apex Tech V2** — native training technology generation 2. RX 5700 XT is the primary development target; RX 9070 XT development is frozen.
 
 Private Vulkan AI compute research for AMD RDNA 1, initially targeting the RX 5700 XT and comparing against the Tesla T4. The integration bridge lives here; BioLLM and Yamanaka repositories remain unchanged.
 
@@ -236,3 +238,10 @@ split-K, portable BF16/FP8, opt-in native low-precision matrix candidates,
 host-asynchronous uploads, profiler evidence import, and resident
 causal transformer block and tiny token LM training prototypes. The
 existing full BioGPT bridge and training defaults remain unchanged.
+
+
+## BioCompute v0.9.4 — Apex Tech V2
+
+Apex Tech is versioned separately from the BioCompute software. This release introduces Apex Tech V2, a native multilayer multihead Sinclair-style FP32 Vulkan runtime, direct-transpose vector GEMM, tied embeddings, dropout, affine normalization, gradient clipping, Sinclair AdamW, token corpus input and native resume checkpoints. The earlier integration bridge remains unchanged.
+
+See [Apex Tech V2 architecture and validation protocol](docs/APEX-TECH-V2.md) for commands, numerical requirements, remaining work and physical hardware gates. Full-scale Sinclair and physical performance are not yet verified.
