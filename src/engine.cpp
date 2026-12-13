@@ -48,7 +48,7 @@ public:
         for(auto& block:arenas)if(block.memory)vkFreeMemory(dev,block.memory,nullptr);
         vkDestroyDevice(dev,nullptr);}if(instance)vkDestroyInstance(instance,nullptr);}
     void init(U idx,const std::filesystem::path& dir,VkDeviceSize staging,bool tuned=false,U requestedSubgroup=0,bool enableMatrix=false,U requestedFormat=0,U requestedDepth=16){
-        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.3.1";
+        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.4";
         U loader=VK_API_VERSION_1_0;
         auto enumerateVersion=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(vkGetInstanceProcAddr(VK_NULL_HANDLE,"vkEnumerateInstanceVersion"));
         if(enumerateVersion)ck(enumerateVersion(&loader),"instance version");
@@ -286,6 +286,25 @@ public:
             &&(mode==0||bufs.at(b).size>=bytes)&&(mode>1||(m==n&&k)),"Invalid backward op");
         dispatch(130,{a,b,c,a},{m,n,k,mode},U((uint64_t(m)*n+63)/64));
     }
+    void v2Gemm(size_t a,size_t b,size_t c,size_t bias,U m,U n,U k,U flags){
+        auto sz=[&](size_t i){return bufs.at(i).size/4;};
+        req(m&&n&&k&&flags<=7&&sz(a)>=uint64_t(m)*k&&sz(b)>=uint64_t(n)*k&&sz(c)>=uint64_t(m)*n&&(!(flags&4)||sz(bias)>=n),"V2 GEMM shape");
+        if(!(flags&3)&&n%4==0&&k%4==0&&hasVariant(6))
+            gemm(a,b,c,bias,m,n,k,(flags&4)?2u:0u,false,6);
+        else dispatch(132,{a,b,c,bias},{m,n,k,flags},(n+31)/32,(m+31)/32);
+    }
+    void v2Attention(size_t a,size_t b,size_t c,U batch,U sequence,U width,U heads,U mode){
+        req(batch&&sequence&&width&&heads&&heads<=65535&&width%heads==0&&mode<=7,"V2 attention shape");
+        uint64_t x=uint64_t(batch)*sequence*width,p=uint64_t(batch)*heads*sequence*sequence;
+        auto sz=[&](size_t i){return bufs.at(i).size/4;};
+        bool soft=mode==1||mode==5,score=mode==0||mode==3;
+        req(x<=UINT32_MAX&&p<=UINT32_MAX&&sz(a)>=(soft||(!score&&mode!=0)?p:x)&&sz(c)>=(soft||score?p:x),"V2 attention buffers");
+        req(sz(b)>=(mode==5?p:mode==1?1:x),"V2 attention input");
+        U groups=soft?U(p/sequence):U(std::min<uint64_t>(4096,((score?p:x)+63)/64));
+        dispatch(134,{a,b,c,a},{batch,sequence,width,(heads<<16)|mode},groups);
+    }
+    uint64_t v2Allocated()const{return allocated;}
+    uint64_t v2BufferBytes(size_t id)const{return bufs.at(id).size;}
     void setArena(bool on){useArena=on;}
     void setDescriptorReuse(bool on){reuseDescriptors=on;}
     size_t alloc(VkDeviceSize size,bool host=false){
