@@ -30,7 +30,7 @@ class Engine{
     VkPhysicalDeviceMemoryProperties mem{};VkCommandPool pool{};VkCommandBuffer cmd{};
     VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
     VkDescriptorPool dp{};std::array<VkPipeline,136> pipes{};std::vector<Buf> bufs;
-    VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false;bool matrixEnabled=false;bool useArena=false;std::vector<ArenaBlock> arenas;std::array<AsyncSlot,2> asyncSlots{};U asyncIndex{};
+    VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false;bool matrixEnabled=false;U matrixFormat=0,matrixDepth=16;bool useArena=false;std::vector<ArenaBlock> arenas;std::array<AsyncSlot,2> asyncSlots{};U asyncIndex{};
     U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{};
 public:
     Engine()=default;Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
@@ -47,7 +47,7 @@ public:
         for(auto& t:bufs){if(t.map)vkUnmapMemory(dev,t.m);if(t.b)vkDestroyBuffer(dev,t.b,nullptr);if(t.m&&!t.pooled)vkFreeMemory(dev,t.m,nullptr);}
         for(auto& block:arenas)if(block.memory)vkFreeMemory(dev,block.memory,nullptr);
         vkDestroyDevice(dev,nullptr);}if(instance)vkDestroyInstance(instance,nullptr);}
-    void init(U idx,const std::filesystem::path& dir,VkDeviceSize staging,bool tuned=false,U requestedSubgroup=0,bool enableMatrix=false){
+    void init(U idx,const std::filesystem::path& dir,VkDeviceSize staging,bool tuned=false,U requestedSubgroup=0,bool enableMatrix=false,U requestedFormat=0,U requestedDepth=16){
         VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.3";
         U loader=VK_API_VERSION_1_0;
         auto enumerateVersion=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(vkGetInstanceProcAddr(VK_NULL_HANDLE,"vkEnumerateInstanceVersion"));
@@ -114,6 +114,20 @@ public:
         VkPhysicalDevice16BitStorageFeatures storage16{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
         VkPhysicalDeviceVulkanMemoryModelFeatures memoryModel{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES};
         bool tuple16=false;
+        req(requestedFormat<=2&&(requestedDepth==16||requestedDepth==32)&&(!enableMatrix||requestedFormat!=0||requestedDepth==16),"Invalid matrix format/depth");
+        VkComponentTypeKHR component=VK_COMPONENT_TYPE_FLOAT16_KHR;
+#ifdef VK_KHR_shader_bfloat16
+        VkPhysicalDeviceShaderBfloat16FeaturesKHR bf{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_BFLOAT16_FEATURES_KHR};
+        if(requestedFormat==1)component=VK_COMPONENT_TYPE_BFLOAT16_KHR;
+#else
+        req(!enableMatrix||requestedFormat!=1,"Matrix path unavailable: BF16 headers");
+#endif
+#ifdef VK_EXT_shader_float8
+        VkPhysicalDeviceShaderFloat8FeaturesEXT fp8{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT};
+        if(requestedFormat==2)component=VK_COMPONENT_TYPE_FLOAT8_E4M3_EXT;
+#else
+        req(!enableMatrix||requestedFormat!=2,"Matrix path unavailable: FP8 headers");
+#endif
         bool coopExt=std::any_of(ex.begin(),ex.end(),[](const auto& x){return std::strcmp(x.extensionName,VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME)==0;});
         if(coopExt){
             VkPhysicalDeviceCooperativeMatrixFeaturesKHR cf{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
@@ -125,7 +139,7 @@ public:
                 for(auto& x:modes)x.sType=VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR;
                 if(get(phys,&count,modes.data())==VK_SUCCESS)for(U i=0;i<count;++i){
                     auto& x=modes[i];
-                    if(x.MSize==16&&x.NSize==16&&x.KSize==16&&x.scope==VK_SCOPE_SUBGROUP_KHR&&x.AType==VK_COMPONENT_TYPE_FLOAT16_KHR&&x.BType==VK_COMPONENT_TYPE_FLOAT16_KHR&&x.CType==VK_COMPONENT_TYPE_FLOAT32_KHR&&x.ResultType==VK_COMPONENT_TYPE_FLOAT32_KHR&&!x.saturatingAccumulation)tuple16=true;
+                    if(x.MSize==16&&x.NSize==16&&x.KSize==requestedDepth&&x.scope==VK_SCOPE_SUBGROUP_KHR&&x.AType==component&&x.BType==component&&x.CType==VK_COMPONENT_TYPE_FLOAT32_KHR&&x.ResultType==VK_COMPONENT_TYPE_FLOAT32_KHR&&!x.saturatingAccumulation)tuple16=true;
                     std::cout<<"coop_m="<<x.MSize<<" coop_n="<<x.NSize<<" coop_k="<<x.KSize
                       <<" coop_a="<<x.AType<<" coop_b="<<x.BType<<" coop_c="<<x.CType<<" coop_result="<<x.ResultType<<" coop_scope="<<x.scope<<"\n";
                 }
@@ -144,8 +158,24 @@ public:
             memoryModel.vulkanMemoryModelDeviceScope=VK_FALSE;memoryModel.vulkanMemoryModelAvailabilityVisibilityChains=VK_FALSE;
             memoryModel.pNext=const_cast<void*>(di.pNext);di.pNext=&matrixFeature;
             enabled.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+#ifdef VK_KHR_shader_bfloat16
+            if(requestedFormat==1){
+                req(std::any_of(ex.begin(),ex.end(),[](const auto& x){return std::strcmp(x.extensionName,VK_KHR_SHADER_BFLOAT16_EXTENSION_NAME)==0;}),"Matrix path unavailable: BF16 extension");
+                VkPhysicalDeviceFeatures2 qf{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};qf.pNext=&bf;vkGetPhysicalDeviceFeatures2(phys,&qf);
+                req(bf.shaderBFloat16Type&&bf.shaderBFloat16CooperativeMatrix,"Matrix path unavailable: BF16 feature");
+                bf.shaderBFloat16DotProduct=VK_FALSE;bf.pNext=const_cast<void*>(di.pNext);di.pNext=&bf;enabled.push_back(VK_KHR_SHADER_BFLOAT16_EXTENSION_NAME);
+            }
+#endif
+#ifdef VK_EXT_shader_float8
+            if(requestedFormat==2){
+                req(std::any_of(ex.begin(),ex.end(),[](const auto& x){return std::strcmp(x.extensionName,VK_EXT_SHADER_FLOAT8_EXTENSION_NAME)==0;}),"Matrix path unavailable: FP8 extension");
+                VkPhysicalDeviceFeatures2 qf{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};qf.pNext=&fp8;vkGetPhysicalDeviceFeatures2(phys,&qf);
+                req(fp8.shaderFloat8&&fp8.shaderFloat8CooperativeMatrix,"Matrix path unavailable: FP8 feature");
+                fp8.pNext=const_cast<void*>(di.pNext);di.pNext=&fp8;enabled.push_back(VK_EXT_SHADER_FLOAT8_EXTENSION_NAME);
+            }
+#endif
             di.enabledExtensionCount=U(enabled.size());di.ppEnabledExtensionNames=enabled.data();
-            matrixEnabled=true;std::cout<<"matrix_execution_opt_in=1\\n";
+            matrixEnabled=true;matrixFormat=requestedFormat;matrixDepth=requestedDepth;std::cout<<"matrix_execution_opt_in=1\\n";
         }
 #else
         req(!enableMatrix,"Matrix path unavailable: Vulkan headers");
@@ -209,7 +239,8 @@ public:
     }
     void loadMatrix(const std::filesystem::path& dir,U wave){
         req(matrixEnabled&&(wave==32||wave==64),"Matrix path unavailable: not enabled");
-        std::ifstream f(dir/("apex_matrix_w"+std::to_string(wave)+".spv"),std::ios::binary|std::ios::ate);
+        auto name=matrixFormat?("apex_matrix_low_f"+std::to_string(matrixFormat)+"_d"+std::to_string(matrixDepth)+"_w"+std::to_string(wave)+".spv"):("apex_matrix_w"+std::to_string(wave)+".spv");
+        std::ifstream f(dir/name,std::ios::binary|std::ios::ate);
         req(bool(f),"Matrix path unavailable: shader compiler");
         std::streamoff len=f.tellg();req(len>0&&len%4==0&&len<=16*1024*1024,"Invalid matrix shader");
         std::vector<U> code(size_t(len)/4);f.seekg(0);req(bool(f.read(reinterpret_cast<char*>(code.data()),len))&&code[0]==0x07230203u,"Matrix shader read");
@@ -222,8 +253,8 @@ public:
         auto r=vkCreateComputePipelines(dev,pipelineCache,1,&ci,nullptr,&pipes[72]);vkDestroyShaderModule(dev,sm,nullptr);ck(r,"Matrix pipeline");
     }
     void matrixGemm(size_t a,size_t b,size_t c,U m,U n,U k){
-        req(matrixEnabled&&m&&n&&k&&m%16==0&&n%16==0&&k%16==0,"Matrix alignment");
-        req(bufs.at(a).size>=uint64_t(m)*k*2&&bufs.at(b).size>=uint64_t(k)*n*2&&bufs.at(c).size>=uint64_t(m)*n*4,"Matrix buffer size");
+        req(matrixEnabled&&m&&n&&k&&m%16==0&&n%16==0&&k%matrixDepth==0,"Matrix alignment");
+        req(bufs.at(a).size>=uint64_t(m)*k*(matrixFormat==2?1:2)&&bufs.at(b).size>=uint64_t(k)*n*(matrixFormat==2?1:2)&&bufs.at(c).size>=uint64_t(m)*n*4,"Matrix buffer size");
         dispatch(72,{a,b,c,a},{m,n,k,0},n/16,m/16);
     }
     void loadExtra(const std::filesystem::path& dir,U slot,const char* name){
