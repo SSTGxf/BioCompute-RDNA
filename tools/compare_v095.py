@@ -1,0 +1,94 @@
+"""Matched native training evidence for v0.9.5; requires local Vulkan hardware/builds."""
+import argparse
+import hashlib
+import json
+import math
+import pathlib
+import re
+import struct
+import subprocess
+import time
+from dataclasses import asdict
+from biocompute_cli import Settings, train_command
+
+def sha(path):
+    h=hashlib.sha256()
+    with open(path,"rb") as f:
+        for block in iter(lambda:f.read(1024*1024),b""): h.update(block)
+    return h.hexdigest()
+
+def field(log,key,optional=False):
+    m=re.search(r"\b"+re.escape(key)+r"=([^\s]+)",log)
+    if not m:
+        if optional:return None
+        raise ValueError("Missing "+key)
+    x=float(m.group(1))
+    if not math.isfinite(x):raise ValueError("Nonfinite "+key)
+    return x
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    for name in ("settings","train","val","out","build"):
+        p.add_argument("--"+name,required=True,type=pathlib.Path)
+    p.add_argument("--control-build",type=pathlib.Path,help="Optional actual v0.9.4.1 build; otherwise same-build legacy path")
+    p.add_argument("--steps",type=int,default=100)
+    p.add_argument("--validation-delta",type=float,default=.05)
+    p.add_argument("--initial",default="")
+    p.add_argument("--repeats",type=int,default=1)
+    a=p.parse_args()
+    if not 1<=a.repeats<=10 or not 1<=a.steps<=100000 or not math.isfinite(a.validation_delta) or a.validation_delta<0:
+        p.error("Invalid repeat, step or validation tolerance")
+    cfg=Settings(**json.loads(a.settings.read_text(encoding="utf-8")))
+    cfg.steps=a.steps
+    cfg.profile_gpu=False
+    cfg.validate()
+    out=a.out.resolve();out.mkdir(parents=True,exist_ok=False)
+    evidence={"settings":asdict(cfg),"train_sha256":sha(a.train),"val_sha256":sha(a.val),
+              "initial_sha256":sha(a.initial) if a.initial else None,"runs":[]}
+    report=out/"comparison.json"
+    def save():report.write_text(json.dumps(evidence,indent=2),encoding="utf-8")
+    def run(label,build,fast,old=False):
+        s=Settings(**asdict(cfg));s.build=str(build.resolve());s.fast_path=fast
+        # Cache warmth and profiling must not differ across the A/B test.
+        s.cache_file=""
+        checkpoint=out/(label+".bin");options=out/(label+".opts")
+        cmd=train_command(s,a.train,a.val,checkpoint,options,initial=a.initial)
+        if old:
+            options.write_text("".join(line for line in options.read_text().splitlines(keepends=True)
+                                       if not line.startswith(("fast_path=","profile_gpu="))),encoding="utf-8")
+        start=time.perf_counter()
+        with (out/(label+".log")).open("w",encoding="utf-8") as log:
+            result=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT)
+        wall=time.perf_counter()-start
+        log=(out/(label+".log")).read_text(encoding="utf-8",errors="replace")
+        record={"label":label,"build":str(build.resolve()),"fast_path":fast,"process_wall_s":wall,"return_code":result.returncode}
+        evidence["runs"].append(record);save()
+        if result.returncode or not re.search(r"^PASS\s*$",log,re.M):raise RuntimeError(label+" failed; see log")
+        with checkpoint.open("rb") as f:header=f.read(56)
+        if len(header)!=56 or struct.unpack_from("<I",header,40)[0]!=a.steps:raise RuntimeError("Wrong checkpoint step")
+        tokens=s.batch*s.context*s.accumulation*a.steps
+        record.update(tokens=tokens,process_tokens_per_s=tokens/wall,validation_loss=field(log,"validation_loss"),
+                      checkpoint_bytes=checkpoint.stat().st_size,checkpoint_sha256=sha(checkpoint),
+                      training_wall_s=field(log,"training_wall_seconds",True),
+                      runtime_reported_wall_s=field(log,"training_wall_seconds_including_validation",True),
+                      precision_fallback="precision_fallback=fp32" in log)
+        for key in ("profile_batch_s","profile_forward_s","profile_backward_s","profile_optimizer_s","profile_checkpoint_s","profile_sync_submissions"):
+            record[key]=field(log,key,True)
+        save();return record
+    pairs=[]
+    for i in range(a.repeats):
+        control=("control-"+str(i),a.control_build or a.build,False,bool(a.control_build))
+        candidate=("candidate-"+str(i),a.build,True,False)
+        if i%2:c=run(*candidate);b=run(*control)
+        else:b=run(*control);c=run(*candidate)
+        pairs.append({"speedup":c["process_tokens_per_s"]/b["process_tokens_per_s"],
+                      "validation_delta":c["validation_loss"]-b["validation_loss"],
+                      "precision_matched":not(b["precision_fallback"] or c["precision_fallback"])})
+    evidence["pairs"]=pairs
+    evidence["validation_gate"]=all(abs(x["validation_delta"])<=a.validation_delta and x["precision_matched"] for x in pairs)
+    evidence["note"]="Process wall time includes setup, checkpointing and final validation. Old runtime's internal timer excludes final validation/checkpoint. Results are not independently verified hardware evidence."
+    save();print(json.dumps(pairs,indent=2))
+    print("Evidence:",report)
+    return 0 if evidence["validation_gate"] else 2
+
+if __name__=="__main__":raise SystemExit(main())

@@ -55,3 +55,12 @@ GPU timestamp profiler; dependency-specific barriers; reusable command graph; fu
 - One staging submission uploads both token and target batches.
 - Checkpoint readback batches consecutive weights and moment tensors into the existing bounded staging buffer. File byte order, finite checks and atomic final rename are unchanged. This is synchronous bounded readback, not background or asynchronous disk I/O.
 - Native half arithmetic, QKV fusion, full reusable graph, more attention tiling and fine-grained dependency barriers remain follow-on experimental work. Release status remains candidate until physical comparison and final CI.
+
+## Matched physical comparison runner
+Use the same settings JSON as the original run, including the original schedule horizon and checkpoint interval, and the exact encoded corpus. Run on the physical card after final CI. Example (PowerShell, from the candidate repository):
+
+```powershell
+python tools/compare_v095.py --settings sinclair-settings.json --train train.u32 --val val.u32 --build build --control-build ../BioCompute-v0941/build --steps 100 --out evidence-100
+```
+
+Omit `--control-build` to compare the two paths in the candidate build. Repeat for 1,000 steps with a different output directory. The runner records external process wall time, checkpoint/corpus hashes, actual validation loss, precision fallback and per-phase evidence. It does not overclock hardware or perform unattended tests. Validation tolerance defaults to 0.05 absolute loss and is configurable; review the loss trajectory and actual settings before accepting any claimed speedup.
