@@ -1,0 +1,16 @@
+# BioCompute v0.9.6 — Apex Tech V2.2 development candidate
+
+## Reported physical baseline and target
+Operator reports v0.9.5 fast-path 100-step training wall time 15.5334 s vs 87.53 s off, displayed 6592 vs 1170 tokens/s, loss 7.00731 vs 7.00732. Separate 1000-step fast path run PASS: 169.702 s, 6034.09 tokens/s, peak displayed 7567.92, validation 6.12064. Forward 37.03 s, backward 90.91 s, optimizer 6.53 s, checkpoint 34.78 s. The 1000-step result used overclocking and a changed power limit; hotspot reached 114 C, so it is not a stock or thermally controlled comparison. Operator also reports approximately 6000 tokens/s at stock, without a complete matched stock log. Prior reported v0.9.4.1 control 1047.83 s and validation 6.24684. No independent reproduction yet.
+
+Target 10000 tokens/s sustained at stock, stretch 15000; not measured. Stop testing if thermal safety is compromised; use factory clocks and power limits, log hotspot, board/chip power source and actual average power. No automatic clock or power adjustment.
+
+## Implemented candidate
+- `fast_path=1; v22=1` (separate native option lines): combines Q/K/V backward weight gradients into one wide GEMM and input gradients into one GEMM instead of six separate GEMMs. Preserve separate weight tensors, FP32 optimizer, checkpoint ABI and deterministic dropout. Staging copies and changed summation order require numerical/physical validation.
+- Fused parallel layernorm gamma/beta gradient reduction. 32x64 and 64x64 vectorized GEMM candidates available under FP32 autotuning; scalar reference validation and persistent cache gating. No claim these candidates win on Navi 10.
+- `async_checkpoint=1` with fast path: capture immutable weights and AdamW state to one bounded host snapshot (max 1 GiB, about 653 MB for Sinclair), then finite scan and write on one CPU worker. GPU readback is still synchronous. Training can overlap disk I/O; drain prior worker before another snapshot and before successful exit, propagate worker failures. V1 checkpoint byte order unchanged. Final validation and writer drain included in runtime. Background disk seconds overlap training and must not be added to phase wall times. No concurrent GPU access from writer.
+- RDNA4 specialized matrix path retained, V2.2 backward option disallowed with RDNA4 profile. Async writer independently selectable on either path.
+- Tests compare legacy/V2.1/V2.2, resume from asynchronous periodic snapshot, check exact checkpoint layout and use validated autotuning. No physical claim from software CI.
+
+## Deferred
+Full reusable command graph replay, adaptive loss scaling with recoverable state, fused attention softmax, fine-grained kernel profiling, deeper activation lifetime reuse, GPU/DMA overlap. Do not claim those features are implemented. Keep candidate flags off by default until validated. Compare against v0.9.5 fast path at factory settings, same corpus/schedule/batch/precision and checkpoint cadence; check full logs, held-out loss, checkpoint recovery, temperatures, energy per token and 1000/10000 step durability. Test new switches individually, then together.

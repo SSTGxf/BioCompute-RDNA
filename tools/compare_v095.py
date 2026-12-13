@@ -51,6 +51,8 @@ def main():
     def save():report.write_text(json.dumps(evidence,indent=2),encoding="utf-8")
     def run(label,build,fast,old=False):
         s=Settings(**asdict(cfg));s.build=str(build.resolve());s.fast_path=fast
+        s.v22=cfg.v22 and fast
+        s.async_checkpoint=cfg.async_checkpoint and fast
         s.fused_qkv=cfg.fused_qkv and fast
         s.rdna4=cfg.rdna4 and fast
         s.matrix=cfg.matrix and fast
@@ -63,7 +65,7 @@ def main():
         cmd=train_command(s,a.train,a.val,checkpoint,options,initial=a.initial)
         if old:
             options.write_text("".join(line for line in options.read_text().splitlines(keepends=True)
-                                       if not line.startswith(("fast_path=","profile_gpu=","fused_qkv=","native_half=","rdna4=","matrix=","matrix_wave="))),encoding="utf-8")
+                                       if not line.startswith(("fast_path=","profile_gpu=","fused_qkv=","native_half=","rdna4=","matrix=","matrix_wave=","v22=","async_checkpoint="))),encoding="utf-8")
         start=time.perf_counter()
         with (out/(label+".log")).open("w",encoding="utf-8") as log:
             result=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT)

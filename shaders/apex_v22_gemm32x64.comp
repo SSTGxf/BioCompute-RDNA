@@ -1,0 +1,27 @@
+#version 450
+layout(local_size_x=16,local_size_y=8) in;
+layout(std430,set=0,binding=0) readonly buffer A{vec4 a[];};
+layout(std430,set=0,binding=1) readonly buffer B{vec4 b[];};
+layout(std430,set=0,binding=2) writeonly buffer C{vec4 c[];};
+layout(std430,set=0,binding=3) readonly buffer D{float d[];};
+layout(push_constant) uniform Params{uint m,n,k,flags;}p;
+shared float sa[32][17],sb[16][65];
+void main(){
+ uint x=gl_LocalInvocationID.x,y=gl_LocalInvocationID.y,lane=y*16u+x;
+ uint r0=gl_WorkGroupID.y*32u,c0=gl_WorkGroupID.x*64u;
+ vec4 acc[4];for(uint i=0u;i<4u;i++)acc[i]=vec4(0);
+ for(uint t=0u;t<p.k;t+=16u){
+  for(uint i=lane;i<128u;i+=128u){
+   if((p.flags&1u)==0u){uint r=i/4u,q=(i%4u)*4u;vec4 v=(r0+r<p.m&&t+q<p.k)?a[((r0+r)*p.k+t+q)/4u]:vec4(0);for(uint j=0u;j<4u;j++)sa[r][q+j]=v[j];}
+   else{uint q=i/8u,r=(i%8u)*4u;vec4 v=(t+q<p.k&&r0+r<p.m)?a[((t+q)*p.m+r0+r)/4u]:vec4(0);for(uint j=0u;j<4u;j++)sa[r+j][q]=v[j];}
+  }
+  for(uint i=lane;i<256u;i+=128u){
+   if((p.flags&2u)==0u){uint q=i/16u,col=(i%16u)*4u;vec4 v=(t+q<p.k&&c0+col<p.n)?b[((t+q)*p.n+c0+col)/4u]:vec4(0);for(uint j=0u;j<4u;j++)sb[q][col+j]=v[j];}
+   else{uint col=i/4u,q=(i%4u)*4u;vec4 v=(c0+col<p.n&&t+q<p.k)?b[((c0+col)*p.k+t+q)/4u]:vec4(0);for(uint j=0u;j<4u;j++)sb[q+j][col]=v[j];}
+  }
+  barrier();
+  for(uint j=0u;j<16u;j++){uint col=x*4u;vec4 v=vec4(sb[j][col],sb[j][col+1u],sb[j][col+2u],sb[j][col+3u]);for(uint i=0u;i<4u;i++)acc[i]=fma(vec4(sa[y+i*8u][j]),v,acc[i]);}
+  barrier();
+ }
+ for(uint i=0u;i<4u;i++){uint r=r0+y+i*8u,col=c0+x*4u;if(r<p.m&&col<p.n){vec4 v=acc[i];if((p.flags&4u)!=0u)v+=vec4(d[col],d[col+1u],d[col+2u],d[col+3u]);c[(r*p.n+col)/4u]=v;}}
+}

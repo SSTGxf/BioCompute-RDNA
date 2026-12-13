@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(BioComputeRDNA VERSION 0.9.5.1 LANGUAGES CXX)
+project(BioComputeRDNA VERSION 0.9.6 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Vulkan REQUIRED COMPONENTS glslc)
@@ -333,7 +333,7 @@ endforeach()
 add_test(NAME apex_matrix_low_invalid COMMAND biocompute_apex_matrix_low fp8 17 16 32 "${CMAKE_CURRENT_BINARY_DIR}" 0 32 32 3)
 set_tests_properties(apex_matrix_low_invalid PROPERTIES WILL_FAIL TRUE)
 
-foreach(SHADER apex_v2_gemm apex_v2_ops apex_v2_attention apex_v2_vector apex_v2_half apex_v21_attention apex_v21_gemm64 apex_v21_qkv_split apex_v21_native_half apex_v21_attention_value)
+foreach(SHADER apex_v2_gemm apex_v2_ops apex_v2_attention apex_v2_vector apex_v2_half apex_v21_attention apex_v21_gemm64 apex_v21_qkv_split apex_v21_native_half apex_v21_attention_value apex_v22_norm_grad apex_v22_qkv_join apex_v22_gemm32x64 apex_v22_gemm64x64)
   add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv"
     COMMAND Vulkan::glslc --target-env=vulkan1.1 -O "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}.comp" VERBATIM)
@@ -341,7 +341,8 @@ foreach(SHADER apex_v2_gemm apex_v2_ops apex_v2_attention apex_v2_vector apex_v2
 endforeach()
 add_custom_target(apex_v2_shaders ALL DEPENDS ${APEX_V2_SHADERS})
 add_executable(biocompute_apex_v2 src/apex_v2.cpp)
-target_link_libraries(biocompute_apex_v2 PRIVATE Vulkan::Vulkan)
+find_package(Threads REQUIRED)
+target_link_libraries(biocompute_apex_v2 PRIVATE Vulkan::Vulkan Threads::Threads)
 add_dependencies(biocompute_apex_v2 engine_shaders tuned_shaders stream_shaders arch_shaders apex_v2_shaders apex_shaders apex_ping_shaders)
 add_test(NAME apex_v2_multilayer COMMAND biocompute_apex_v2 2 4 8 2 2 16 3 "${CMAKE_CURRENT_BINARY_DIR}" 0 0 .001)
 add_test(NAME apex_v2_dropout COMMAND biocompute_apex_v2 2 3 6 3 2 13 3 "${CMAKE_CURRENT_BINARY_DIR}" 0 .1 .001)

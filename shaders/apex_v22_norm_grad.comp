@@ -1,0 +1,16 @@
+#version 450
+layout(local_size_x=16,local_size_y=8) in;
+layout(std430,set=0,binding=0) readonly buffer A{float a[];};
+layout(std430,set=0,binding=1) readonly buffer B{float b[];};
+layout(std430,set=0,binding=2) writeonly buffer C{float c[];};
+layout(std430,set=0,binding=3) writeonly buffer D{float d[];};
+layout(push_constant) uniform Params{uint m,n,k,flags;}p;
+shared vec2 sums[8][17];
+void main(){
+ uint x=gl_LocalInvocationID.x,y=gl_LocalInvocationID.y,col=gl_WorkGroupID.x*16u+x;
+ vec2 s=vec2(0);
+ if(col<p.n)for(uint r=y;r<p.m;r+=8u){uint i=r*p.n+col;float dy=b[i];s+=vec2(a[i]*dy,dy);}
+ sums[y][x]=s;barrier();
+ for(uint step=4u;step>0u;step>>=1u){if(y<step)sums[y][x]+=sums[y+step][x];barrier();}
+ if(y==0u&&col<p.n){c[col]=sums[0][x].x;d[col]=sums[0][x].y;}
+}

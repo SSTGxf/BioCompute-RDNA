@@ -1,8 +1,9 @@
 #define BIOCOMPUTE_NO_MAIN
 #include "engine.cpp"
+#include <future>
 struct NumericError:std::runtime_error{using std::runtime_error::runtime_error;};
 struct Options {
-    U accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; bool pooled=true,optimized=true,recompute=false,autotune=false,mixed=false,fastPath=false,profileGpu=false,fusedQkv=false,nativeHalf=false,rdna4=false,matrix=false; U matrixWave=32; uint64_t budget=0; std::string initial,stop,cache;
+    U accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; bool pooled=true,optimized=true,recompute=false,autotune=false,mixed=false,fastPath=false,profileGpu=false,fusedQkv=false,nativeHalf=false,rdna4=false,matrix=false,v22=false,asyncCheckpoint=false; U matrixWave=32; uint64_t budget=0; std::string initial,stop,cache;
 };
 struct Param {
     size_t w,next,g,state; U count; std::string name; size_t acc=0,accNext=0;
@@ -12,7 +13,7 @@ struct Layer {
     size_t x,n1,a1,Q,K,V,P,PD,C,R,n2,a2,Z,H,out;
 };
 struct Runtime {
-    Engine e; U B,T,D,A,L,V,R,H,P; float drop,lr; size_t dummy,halfA=0,halfB=0,qkvWeight=0,qkvOutput=0,matrixScratch=0;bool nativeHalfActive=false,matrixActive=false;uint64_t matrixCalls=0,matrixFallbacks=0;
+    Engine e; U B,T,D,A,L,V,R,H,P; float drop,lr; size_t dummy,halfA=0,halfB=0,qkvWeight=0,qkvOutput=0,matrixScratch=0;bool nativeHalfActive=false,matrixActive=false;uint64_t matrixCalls=0,matrixFallbacks=0,qkvBackwardCalls=0;bool v22Gemm=false;std::future<double> checkpointWriter;double checkpointDiskSeconds=0,checkpointSnapshotSeconds=0,checkpointWaitSeconds=0;uint64_t asyncSnapshots=0;
     std::vector<Param> params; std::vector<Layer> layers;
     size_t emb,pos,fg,fb,X,N,F,logits,losses,tokens,targets;
     size_t scores,tmp,project,ff,dx0,dx1,dy,dz,dh,dn,dr,go,dc,dq,dk,dv,dp,ddp,ds,s1,s2,dhead,dembed,norms,clip,scaled;
@@ -49,7 +50,7 @@ struct Runtime {
             char buf[8192];while(in.read(buf,sizeof(buf))||in.gcount())for(std::streamsize i=0;i<in.gcount();++i){hash^=static_cast<unsigned char>(buf[i]);hash*=1099511628211ull;}
             if(!in.eof())return;
         }
-        tuneIdentity=std::string(options.rdna4?"apex-v21-rdna4-1:":"apex-v21-1:")+e.tuningIdentity()+":"+std::to_string(hash);
+        tuneIdentity=std::string(options.v22?"apex-v22-1:":options.rdna4?"apex-v21-rdna4-1:":"apex-v21-1:")+e.tuningIdentity()+":"+std::to_string(hash);
         std::ifstream in(options.cache+".winners");std::string header;if(!std::getline(in,header)||header!=tuneIdentity)return;
         std::array<U,4> key;int candidate;
         for(U i=0;i<4096&&in>>key[0]>>key[1]>>key[2]>>key[3]>>candidate;++i)cachedWinners[key]=candidate;
@@ -93,6 +94,7 @@ struct Runtime {
         auto emit=[&](int id){
             if(id<2)e.v2Gemm(a,b,c,d,m,n,k,flags,id==1);
             else if(id==100)e.dispatch(138,{a,b,c,d},{m,n,k,flags},(n+31)/32,(m+63)/64);
+            else if(id==101||id==102)e.dispatch(id==101?144:145,{a,b,c,d},{m,n,k,flags},(n+63)/64,id==101?(m+31)/32:(m+63)/64);
             else e.apexGemm(a,b,c,d,m,n,k,(flags&4)?2u:0u,U(id-2),0);
         };
         std::array<U,4> key{m,n,k,flags};
@@ -101,7 +103,7 @@ struct Runtime {
             // Finish preceding dependencies before timing candidates on live input.
             e.submit();
             std::vector<int> ids{0,1};
-            if(options.fastPath&&n%4==0&&((flags&1)?m%4==0:k%4==0)&&((flags&2)?k%4==0:true))ids.push_back(100);
+            if(options.fastPath&&n%4==0&&((flags&1)?m%4==0:k%4==0)&&((flags&2)?k%4==0:true)){ids.push_back(100);if(v22Gemm){ids.push_back(101);ids.push_back(102);}}
             if(!(flags&3)&&n%4==0&&k%4==0)for(U id:options.rdna4?std::vector<U>{0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34}:std::vector<U>{0,8,16,18,26,34})
                 if(e.loadApex(shaderDir,id,0))ids.push_back(int(id)+2);
             Vec reference;double best=std::numeric_limits<double>::infinity();int winner=0;
@@ -130,8 +132,9 @@ struct Runtime {
         e.neural(a,a,n,R,D,1);e.barrier();op(0,n,w(gamma),out,w(beta),R,D,0,R);
     }
     void normBack(size_t a,size_t n,size_t grad,size_t out,size_t gamma,size_t beta){
-        op(2,n,grad,g(gamma),dummy,R,D,0,(D+63)/64);
-        e.training(grad,dummy,g(beta),dummy,R,D,0,3);e.barrier();
+        if(options.v22){e.dispatch(142,{n,grad,g(gamma),g(beta)},{R,D,0,0},(D+15)/16);computeBarrier();}
+        else{op(2,n,grad,g(gamma),dummy,R,D,0,(D+63)/64);
+        e.training(grad,dummy,g(beta),dummy,R,D,0,3);e.barrier();}
         op(1,a,grad,out,w(gamma),R,D,0,R);
     }
     void add(size_t a,size_t b,size_t c,U rows,U width){e.neural(a,b,c,rows,width,3);e.barrier();}
@@ -160,8 +163,9 @@ struct Runtime {
         if(options.budget)e.setAllocationLimit(options.budget);e.setArena(options.pooled);e.setDescriptorReuse(true);dummy=tensor(1);e.upload(dummy,Vec{0});if(options.mixed){halfA=tensor((size_t(largest)+1)/2);halfB=tensor((size_t(largest)+1)/2);}
         if(options.matrix){e.loadMatrix(dir,options.matrixWave);matrixSelfTest();matrixScratch=tensor(largest);matrixActive=true;}
         std::cout<<"matrix_active="<<matrixActive<<" matrix_wave="<<(matrixActive?options.matrixWave:0)<<"\n";
+        if(options.v22){e.loadExtra(dir,142,"apex_v22_norm_grad.spv");e.loadExtra(dir,143,"apex_v22_qkv_join.spv");v22Gemm=e.supportsV22Gemm();if(v22Gemm){e.loadExtra(dir,144,"apex_v22_gemm32x64.spv");e.loadExtra(dir,145,"apex_v22_gemm64x64.spv");}}
         loadWinners();
-        if(options.fusedQkv){qkvWeight=tensor(size_t(3)*D*D);qkvOutput=tensor(size_t(3)*R*D);}
+        if(options.fusedQkv||options.v22){qkvWeight=tensor(size_t(3)*D*D);qkvOutput=tensor(size_t(3)*R*D);}
         emb=weight("token_emb.weight",V*D);pos=weight("pos_emb.weight",T*D);
         for(U i=0;i<L;++i){
             std::string n="blocks."+std::to_string(i)+".";Layer x{};
@@ -240,9 +244,18 @@ struct Runtime {
             mask(dr,go,R*D,key(step,i,2));mm(go,x.C,g(x.proj),D,D,R,1);biasGrad(go,x.pb,D);mm(go,w(x.proj),dc,R,D,D);
             att(4,x.PD,dc,dv);att(3,dc,x.V,ddp);mask(ddp,dp,P,key(step,i,1));att(5,x.P,dp,ds);
             att(6,ds,x.K,dq);att(7,ds,x.Q,dk);
-            mm(dq,x.a1,g(x.q),D,D,R,1);mm(dk,x.a1,g(x.k),D,D,R,1);mm(dv,x.a1,g(x.v),D,D,R,1);
-            mm(dq,w(x.q),s1,R,D,D);mm(dk,w(x.k),s2,R,D,D);add(s1,s2,tmp,R,D);
-            mm(dv,w(x.v),s1,R,D,D);add(tmp,s1,dn,R,D);
+            if(options.v22){
+                uint64_t bytes=uint64_t(D)*D*4;
+                e.dispatch(143,{dq,dk,qkvOutput,dv},{R,D,0,0},e.v2Groups(uint64_t(R)*D));computeBarrier();
+                mm(qkvOutput,x.a1,qkvWeight,3*D,D,R,1);
+                e.copyFrom(qkvWeight,g(x.q),bytes,0);e.copyFrom(qkvWeight,g(x.k),bytes,bytes);e.copyFrom(qkvWeight,g(x.v),bytes,2*bytes);e.barrier();
+                e.copyAt(w(x.q),qkvWeight,bytes,0);e.copyAt(w(x.k),qkvWeight,bytes,bytes);e.copyAt(w(x.v),qkvWeight,bytes,2*bytes);e.barrier();
+                mm(qkvOutput,qkvWeight,dn,R,D,3*D);++qkvBackwardCalls;
+            }else{
+                mm(dq,x.a1,g(x.q),D,D,R,1);mm(dk,x.a1,g(x.k),D,D,R,1);mm(dv,x.a1,g(x.v),D,D,R,1);
+                mm(dq,w(x.q),s1,R,D,D);mm(dk,w(x.k),s2,R,D,D);add(s1,s2,tmp,R,D);
+                mm(dv,w(x.v),s1,R,D,D);add(tmp,s1,dn,R,D);
+            }
             normBack(x.x,x.n1,dn,tmp,x.g1,x.bn1);add(dr,tmp,downstream,R,D);
             if(!batchLayers()||(L-j)%3==2||j==1)e.submit();std::swap(upstream,downstream);
         }
@@ -285,7 +298,37 @@ struct Runtime {
         if(gradients){put(logits);for(auto& p:params)put(p.g);}
         else for(auto& p:params)put(p.w);
     }
+    void checkWriter(bool wait){
+        if(!checkpointWriter.valid())return;
+        if(!wait&&checkpointWriter.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        auto t=std::chrono::steady_clock::now();checkpointDiskSeconds+=checkpointWriter.get();
+        checkpointWaitSeconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-t).count();
+    }
     void checkpoint(const std::filesystem::path& path,U step,uint64_t dataKey){
+        if(options.asyncCheckpoint){
+            checkWriter(true);
+            req(!std::filesystem::exists(path),"Checkpoint exists");auto temp=path;temp+=".partial";req(!std::filesystem::exists(temp),"Partial checkpoint exists");
+            auto t=std::chrono::steady_clock::now();
+            U db,lb;std::memcpy(&db,&drop,4);std::memcpy(&lb,&baseLR,4);
+            std::array<U,12> header{0x32435442u,1,B,T,D,A,L,V,db,lb,step,U(params.size())};
+            std::vector<size_t> ids;size_t count=0;for(auto& p:params){ids.push_back(p.w);ids.push_back(p.state);count+=size_t(p.count)*3;}
+            req(count<=size_t(1024)*1024*1024/4,"Async checkpoint host snapshot exceeds 1 GiB");
+            Vec snapshot;snapshot.reserve(count);
+            e.downloadSequence(ids,[&](const float* v,size_t n){snapshot.insert(snapshot.end(),v,v+n);});
+            req(snapshot.size()==count,"Snapshot size mismatch");
+            checkpointSnapshotSeconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-t).count();++asyncSnapshots;
+            checkpointWriter=std::async(std::launch::async,[path,temp,header,dataKey,snapshot=std::move(snapshot)](){
+                auto start=std::chrono::steady_clock::now();
+                for(float x:snapshot)req(std::isfinite(x),"Nonfinite checkpoint snapshot");
+                req(!std::filesystem::exists(path)&&!std::filesystem::exists(temp),"Checkpoint path occupied");
+                std::ofstream f(temp,std::ios::binary);req(bool(f),"Checkpoint open");
+                f.write(reinterpret_cast<const char*>(header.data()),header.size()*4);f.write(reinterpret_cast<const char*>(&dataKey),8);
+                f.write(reinterpret_cast<const char*>(snapshot.data()),std::streamsize(snapshot.size()*4));
+                f.close();req(bool(f),"Checkpoint write/close");req(!std::filesystem::exists(path),"Checkpoint target occupied");std::filesystem::rename(temp,path);
+                return std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+            });
+            return;
+        }
         req(!std::filesystem::exists(path),"Checkpoint exists");
         auto temp=path;temp+=".partial";req(!std::filesystem::exists(temp),"Partial checkpoint exists");
         std::ofstream f(temp,std::ios::binary);req(bool(f),"Checkpoint open");
@@ -332,8 +375,8 @@ static Options readOptions(const char* path){
     Options o;std::ifstream f(path);req(bool(f),"Options open");std::string line;std::map<std::string,bool> seen;
     while(std::getline(f,line)){if(line.empty()||line[0]=='#')continue;auto at=line.find('=');req(at!=std::string::npos,"Options syntax");auto k=line.substr(0,at),v=line.substr(at+1);req(!seen[k],"Duplicate option");seen[k]=true;
         auto u=[&](U max){return parse(v.c_str(),max);};auto fl=[&](){size_t end=0;float x=std::stof(v,&end);req(end==v.size()&&std::isfinite(x),"Invalid option number");return x;};
-        if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="fast_path")o.fastPath=u(1);else if(k=="profile_gpu")o.profileGpu=u(1);else if(k=="fused_qkv")o.fusedQkv=u(1);else if(k=="native_half")o.nativeHalf=u(1);else if(k=="rdna4")o.rdna4=u(1);else if(k=="matrix")o.matrix=u(1);else if(k=="matrix_wave")o.matrixWave=u(64);else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else if(k=="cache_file")o.cache=v;else throw std::runtime_error("Unknown option: "+k);
-    }req(o.accumulation&&o.warmup<=o.schedule&&o.minLR>=0&&o.decay>=0&&o.decay<=1&&o.clip>0&&!(o.mixed&&o.autotune)&&(!o.nativeHalf||o.mixed)&&(!o.fusedQkv||o.fastPath)&&(!o.rdna4||o.fastPath)&&(!o.matrix||(o.rdna4&&o.mixed&&!o.nativeHalf))&&(o.matrixWave==32||o.matrixWave==64),"Invalid options");return o;
+        if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="fast_path")o.fastPath=u(1);else if(k=="profile_gpu")o.profileGpu=u(1);else if(k=="fused_qkv")o.fusedQkv=u(1);else if(k=="native_half")o.nativeHalf=u(1);else if(k=="rdna4")o.rdna4=u(1);else if(k=="matrix")o.matrix=u(1);else if(k=="matrix_wave")o.matrixWave=u(64);else if(k=="v22")o.v22=u(1);else if(k=="async_checkpoint")o.asyncCheckpoint=u(1);else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else if(k=="cache_file")o.cache=v;else throw std::runtime_error("Unknown option: "+k);
+    }req(o.accumulation&&o.warmup<=o.schedule&&o.minLR>=0&&o.decay>=0&&o.decay<=1&&o.clip>0&&!(o.mixed&&o.autotune)&&(!o.nativeHalf||o.mixed)&&(!o.fusedQkv||o.fastPath)&&(!o.rdna4||o.fastPath)&&(!o.matrix||(o.rdna4&&o.mixed&&!o.nativeHalf))&&(o.matrixWave==32||o.matrixWave==64)&&(!o.v22||(o.fastPath&&!o.rdna4))&&(!o.asyncCheckpoint||o.fastPath),"Invalid options");return o;
 }
 int main(int argc,char** argv){try{
     Options opt;if(argc>=14&&std::string(argv[argc-2])=="--options"){opt=readOptions(argv[argc-1]);argc-=2;}
@@ -364,9 +407,10 @@ int main(int argc,char** argv){try{
     const auto initialSubmissions=r.e.submissionCount();const auto initialSyncMs=r.e.submissionWallMs();
     double batchSeconds=0,forwardSeconds=0,backwardSeconds=0,lossSeconds=0,optimizerSeconds=0,checkpointSeconds=0,validationSeconds=0,finalForwardSeconds=0;
     auto charge=[](double& dst,Clock::time_point t){dst+=std::chrono::duration<double>(Clock::now()-t).count();};
-    std::cout<<"fast_path="<<opt.fastPath<<" grouped_layers="<<r.batchLayers()<<"\n";
+    std::cout<<"fast_path="<<opt.fastPath<<" grouped_layers="<<r.batchLayers()<<" apex_v22="<<opt.v22<<" v22_gemm_candidates="<<r.v22Gemm<<" async_checkpoint="<<opt.asyncCheckpoint<<"\n";
     U completed=startStep;
     for(U step=startStep;step<steps;++step){
+        r.checkWriter(false);
         double loss=0;
         for(;;){
             try{
@@ -401,9 +445,10 @@ int main(int argc,char** argv){try{
         charge(validationSeconds,tick);
         std::cout<<"validation_loss="<<mean/4<<" validation_batches=4\n";tick=Clock::now();r.checkpoint(argv[15],completed,dataKey);charge(checkpointSeconds,tick);
     }
+    auto writerTick=Clock::now();r.checkWriter(true);charge(checkpointSeconds,writerTick);
     r.e.savePipelineCache();r.saveWinners();
     const double totalSeconds=std::chrono::duration<double>(Clock::now()-start).count();
     std::cout<<"training_wall_seconds_including_validation="<<totalSeconds<<" end_to_end_tokens_per_second="<<trainedTokens/std::max(.000001,totalSeconds)<<"\n";
-    std::cout<<"profile_batch_s="<<batchSeconds<<" profile_forward_s="<<forwardSeconds<<" profile_backward_s="<<backwardSeconds<<" profile_loss_s="<<lossSeconds<<" profile_optimizer_s="<<optimizerSeconds<<" profile_checkpoint_s="<<checkpointSeconds<<" profile_validation_s="<<validationSeconds<<" profile_final_forward_s="<<finalForwardSeconds<<" profile_sync_submissions="<<r.e.submissionCount()-initialSubmissions<<" profile_sync_wall_ms="<<r.e.submissionWallMs()-initialSyncMs<<" profile_gpu_samples="<<r.e.gpuSampleCount()<<" profile_gpu_ms="<<r.e.gpuElapsedMs()<<" descriptor_hits="<<r.e.descriptorHitCount()<<" descriptor_allocations="<<r.e.descriptorAllocationCount()<<" matrix_calls="<<r.matrixCalls<<" matrix_shape_fallbacks="<<r.matrixFallbacks<<"\n";
+    std::cout<<"profile_batch_s="<<batchSeconds<<" profile_forward_s="<<forwardSeconds<<" profile_backward_s="<<backwardSeconds<<" profile_loss_s="<<lossSeconds<<" profile_optimizer_s="<<optimizerSeconds<<" profile_checkpoint_s="<<checkpointSeconds<<" profile_validation_s="<<validationSeconds<<" profile_final_forward_s="<<finalForwardSeconds<<" profile_sync_submissions="<<r.e.submissionCount()-initialSubmissions<<" profile_sync_wall_ms="<<r.e.submissionWallMs()-initialSyncMs<<" profile_gpu_samples="<<r.e.gpuSampleCount()<<" profile_gpu_ms="<<r.e.gpuElapsedMs()<<" descriptor_hits="<<r.e.descriptorHitCount()<<" descriptor_allocations="<<r.e.descriptorAllocationCount()<<" matrix_calls="<<r.matrixCalls<<" matrix_shape_fallbacks="<<r.matrixFallbacks<<" qkv_backward_calls="<<r.qkvBackwardCalls<<" async_snapshots="<<r.asyncSnapshots<<" checkpoint_snapshot_s="<<r.checkpointSnapshotSeconds<<" checkpoint_disk_s="<<r.checkpointDiskSeconds<<" checkpoint_wait_s="<<r.checkpointWaitSeconds<<"\n";
     r.e.memoryReport();std::cout<<"PASS\n";return 0;
 }catch(const std::exception& ex){std::cerr<<ex.what()<<"\n";return 1;}}

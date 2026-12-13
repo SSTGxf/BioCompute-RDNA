@@ -30,7 +30,7 @@ class Engine{
     VkInstance instance{};VkDevice dev{};VkQueue queue{};VkPhysicalDeviceProperties prop{};
     VkPhysicalDeviceMemoryProperties mem{};VkCommandPool pool{};VkCommandBuffer cmd{};
     VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
-    VkDescriptorPool dp{};std::array<VkPipeline,142> pipes{};std::vector<Buf> bufs;
+    VkDescriptorPool dp{};std::array<VkPipeline,146> pipes{};std::vector<Buf> bufs;
     VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false,persistentDescriptors=false;uint64_t descriptorHits=0,descriptorAllocations=0;U descriptorCapacity=256;bool matrixEnabled=false;U matrixFormat=0,matrixDepth=16;bool useArena=false;std::vector<ArenaBlock> arenas;std::array<AsyncSlot,2> asyncSlots{};U asyncIndex{};
     uint64_t syncSubmissions=0,gpuSamples=0; double syncWallMs=0,gpuWallMs=0;bool profileGpu=false;
     U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{},allocationLimit=std::numeric_limits<VkDeviceSize>::max();std::filesystem::path cachePath;
@@ -50,7 +50,7 @@ public:
         for(auto& block:arenas)if(block.memory)vkFreeMemory(dev,block.memory,nullptr);
         vkDestroyDevice(dev,nullptr);}if(instance)vkDestroyInstance(instance,nullptr);}
     void init(U idx,const std::filesystem::path& dir,VkDeviceSize staging,bool tuned=false,U requestedSubgroup=0,bool enableMatrix=false,U requestedFormat=0,U requestedDepth=16,bool retainDescriptors=false){
-        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.5.1";
+        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.6";
         U loader=VK_API_VERSION_1_0;
         auto enumerateVersion=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(vkGetInstanceProcAddr(VK_NULL_HANDLE,"vkEnumerateInstanceVersion"));
         if(enumerateVersion)ck(enumerateVersion(&loader),"instance version");
@@ -406,6 +406,8 @@ public:
         VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};b.srcAccessMask=sa;b.dstAccessMask=da;vkCmdPipelineBarrier(cmd,src,dst,0,1,&b,0,nullptr,0,nullptr);}
     void computeBarrier(){barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_SHADER_READ_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT);}
     void copy(size_t a,size_t b,VkDeviceSize bytes){req(a!=b&&bytes<=bufs.at(a).size&&bytes<=bufs.at(b).size,"Invalid copy");VkBufferCopy c{0,0,bytes};vkCmdCopyBuffer(cmd,bufs[a].b,bufs[b].b,1,&c);}
+    void copyFrom(size_t a,size_t b,VkDeviceSize bytes,VkDeviceSize offset){req(a!=b&&offset<=bufs.at(a).size&&bytes<=bufs.at(a).size-offset&&bytes<=bufs.at(b).size,"Invalid source offset copy");VkBufferCopy c{offset,0,bytes};vkCmdCopyBuffer(cmd,bufs[a].b,bufs[b].b,1,&c);}
+    bool supportsV22Gemm()const{return prop.limits.maxComputeWorkGroupInvocations>=128&&prop.limits.maxComputeWorkGroupSize[0]>=16&&prop.limits.maxComputeWorkGroupSize[1]>=8&&prop.limits.maxComputeSharedMemorySize>=8512;}
     void copyAt(size_t a,size_t b,VkDeviceSize bytes,VkDeviceSize offset){req(a!=b&&bytes<=bufs.at(a).size&&offset<=bufs.at(b).size&&bytes<=bufs.at(b).size-offset,"Invalid offset copy");VkBufferCopy c{0,offset,bytes};vkCmdCopyBuffer(cmd,bufs[a].b,bufs[b].b,1,&c);}
     void poison(size_t i){vkCmdFillBuffer(cmd,bufs.at(i).b,0,VK_WHOLE_SIZE,0x7fc00000u);}
     void startTime(){if(query){vkCmdResetQueryPool(cmd,query,0,2);vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,query,0);}}

@@ -75,6 +75,17 @@ def main():
         assert field(native_log,"native_half_active") in (0,1)
         if field(native_log,"native_half_active")==0:compare(mixed1,native)
         else:assert abs(field(native_log,"validation_loss")-field(log,"validation_loss"))<.05
-    print("Apex v0.9.5 fast path PASS")
+        v22,v22log=run("v22",True,extra="v22=1\n")
+        compare(fast,v22)
+        assert field(v22log,"qkv_backward_calls")==15
+        async_out,async_log=run("async",True,extra="v22=1\nasync_checkpoint=1\n")
+        compare(v22,async_out)
+        assert field(async_log,"async_snapshots")==3
+        compare(root/"async.bin.step1",root/"v22.bin.step1")
+        resumed22,_=run("resumed22",True,resume=root/"async.bin.step1",extra="v22=1\nasync_checkpoint=1\n")
+        compare(v22,resumed22)
+        tuned22,_=run("tuned22",True,extra="v22=1\nautotune=1\n")
+        compare(v22,tuned22)
+    print("Apex v0.9.5 and v0.9.6 fast path PASS")
 
 if __name__=="__main__":main()

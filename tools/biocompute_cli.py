@@ -1,4 +1,4 @@
-"""BioCompute v0.9.5.1 CLI / Control Center process API. No torch in native execution."""
+"""BioCompute v0.9.6 CLI / Control Center process API. No torch in native execution."""
 import argparse
 import array
 import json
@@ -11,8 +11,8 @@ import sys
 import tempfile
 from dataclasses import dataclass, asdict
 
-VERSION = "0.9.5.1"
-APEX = "V2.1"
+VERSION = "0.9.6"
+APEX = "V2.2"
 
 @dataclass
 class Settings:
@@ -47,6 +47,8 @@ class Settings:
     rdna4: bool = False
     matrix: bool = False
     matrix_wave: int = 32
+    v22: bool = False
+    async_checkpoint: bool = False
     cache_file: str = ""
 
     def validate(self):
@@ -62,8 +64,9 @@ class Settings:
             v=getattr(self,key)
             if not math.isfinite(v) or not lo<=v<=hi: raise ValueError(f"Invalid {key}")
         if self.warmup>self.schedule: raise ValueError("Warmup exceeds schedule horizon")
-        if any(type(getattr(self,k)) is not bool for k in ("pooled","optimized","recompute","autotune","mixed","fast_path","profile_gpu","fused_qkv","native_half","rdna4","matrix")) or (self.autotune and self.mixed) or (self.native_half and not self.mixed) or (self.fused_qkv and not self.fast_path): raise ValueError("Invalid kernel/pool toggle or conflicting mixed/autotune modes")
+        if any(type(getattr(self,k)) is not bool for k in ("pooled","optimized","recompute","autotune","mixed","fast_path","profile_gpu","fused_qkv","native_half","rdna4","matrix","v22","async_checkpoint")) or (self.autotune and self.mixed) or (self.native_half and not self.mixed) or (self.fused_qkv and not self.fast_path): raise ValueError("Invalid kernel/pool toggle or conflicting mixed/autotune modes")
         if (self.rdna4 and not self.fast_path) or (self.matrix and (not self.rdna4 or not self.mixed or self.native_half)) or self.matrix_wave not in (32,64): raise ValueError("Invalid RDNA4/matrix settings")
+        if (self.v22 and (not self.fast_path or self.rdna4)) or (self.async_checkpoint and not self.fast_path): raise ValueError("V2.2 requires fast path; RDNA4 specialization stays on V2.1")
         return self
 
 def exe(s,name):
@@ -82,7 +85,7 @@ def native(s):
 
 def options_file(s,path,initial="",stop=""):
     s.validate()
-    values={k:getattr(s,k) for k in ("accumulation","warmup","schedule","min_lr","decay","clip","interval","budget_mib","pooled","optimized","recompute","autotune","mixed","fast_path","profile_gpu","fused_qkv","native_half","rdna4","matrix","matrix_wave")}
+    values={k:getattr(s,k) for k in ("accumulation","warmup","schedule","min_lr","decay","clip","interval","budget_mib","pooled","optimized","recompute","autotune","mixed","fast_path","profile_gpu","fused_qkv","native_half","rdna4","matrix","matrix_wave","v22","async_checkpoint")}
     if s.cache_file: values["cache_file"]=str(Path(s.cache_file).resolve())
     if initial: values["initial_weights"]=str(Path(initial).resolve())
     if stop: values["stop_file"]=str(Path(stop).resolve())
