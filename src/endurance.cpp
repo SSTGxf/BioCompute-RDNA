@@ -10,7 +10,7 @@ int main(int argc,char** argv){try{
     std::string mode=argv[1];
     req(mode=="fp32"||mode=="packed"||mode=="native","Invalid precision");
     U m=parse(argv[2],1024),n=parse(argv[3],1024),k=parse(argv[4],1024),device=parse(argv[6],1024);
-    U variant=parse(argv[7],3),duration=parse(argv[8],300),warmup=parse(argv[9],120),batch=parse(argv[10],16);
+    U variant=parse(argv[7],6),duration=parse(argv[8],300),warmup=parse(argv[9],120),batch=parse(argv[10],16);
     req(m&&n&&k&&duration&&batch,"Invalid dimensions or duration");
     bool native=mode=="native",packed=mode!="fp32";
     U flags=packed?1u:0u;
@@ -18,6 +18,7 @@ int main(int argc,char** argv){try{
     Engine e;e.init(device,argv[5],4*std::max({ac,bc,cc,size_t(n)}),true);
     if(native&&!e.hasNativeHalf()){std::cout<<"SKIP: native FP16 unavailable\n";return 77;}
     req(e.hasVariant(variant,native),"Requested kernel unavailable");
+    req(variant!=6||(!packed&&n%4==0&&k%4==0),"Vector GEMM requires aligned FP32");
     std::mt19937 rng(42);Vec av=randomVec(ac,rng),bv=randomVec(bc,rng),bias=randomVec(n,rng);
     if(packed)for(auto* v:{&av,&bv})for(auto& x:*v)x=std::round(x*(native?16:1024))/(native?16:1024);
     auto a=e.floats(ac),b=e.floats(bc),c=e.floats(cc),d=e.floats(n);
