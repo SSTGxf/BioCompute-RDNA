@@ -1,0 +1,39 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#pragma use_vulkan_memory_model
+#ifndef WAVE
+#define WAVE 32
+#endif
+#ifndef DEPTH
+#define DEPTH 16
+#endif
+#ifndef FORMAT
+#define FORMAT 1
+#endif
+#if FORMAT == 1
+#extension GL_EXT_bfloat16 : require
+#define T bfloat16_t
+#define PACK 2u
+#else
+#extension GL_EXT_float_e4m3 : require
+#define T floate4m3_t
+#define PACK 4u
+#endif
+layout(local_size_x=WAVE) in;
+layout(std430,set=0,binding=0) readonly buffer A{uint a[];};
+layout(std430,set=0,binding=1) readonly buffer B{uint b[];};
+layout(std430,set=0,binding=2) writeonly buffer C{float c[];};
+layout(push_constant) uniform Params{uint m,n,k,flags;}p;
+void main(){
+    uint r=gl_WorkGroupID.y*16u,col=gl_WorkGroupID.x*16u;
+    coopmat<float,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator> acc=coopmat<float,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>(0.0);
+    for(uint t=0u;t<p.k;t+=uint(DEPTH)){
+        coopmat<T,gl_ScopeSubgroup,16,DEPTH,gl_MatrixUseA> ma;
+        coopmat<T,gl_ScopeSubgroup,DEPTH,16,gl_MatrixUseB> mb;
+        coopMatLoad(ma,a,(r*p.k+t)/PACK,p.k/PACK,gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(mb,b,(t*p.n+col)/PACK,p.n/PACK,gl_CooperativeMatrixLayoutRowMajor);
+        acc=coopMatMulAdd(ma,mb,acc);
+    }
+    coopMatStore(acc,c,r*p.n+col,p.n,gl_CooperativeMatrixLayoutRowMajor);
+}
