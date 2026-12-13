@@ -1,4 +1,4 @@
-# BioCompute-RDNA v0.9.3
+# BioCompute-RDNA v0.9.3.1
 
 Private Vulkan AI compute research for AMD RDNA 1, initially targeting the RX 5700 XT and comparing against the Tesla T4. The integration bridge lives here; BioLLM and Yamanaka repositories remain unchanged.
 
@@ -227,3 +227,12 @@ driver feature gates and physical correctness validation.
 Legacy training/bridge dispatch remains unchanged. Do not mistake
 software Vulkan validation for measured physical speed or complete
 GPU-resident BioGPT training.
+
+
+## v0.9.3.1 — Apex completion update
+See [completion scope, test commands and hardware gates](docs/APEX-COMPLETION.md).
+Adds 54 ping-pong kernels (108 total precision-specific Apex shaders),
+split-K, portable BF16/FP8, opt-in native low-precision matrix candidates,
+host-asynchronous uploads, profiler evidence import, and resident
+causal transformer block and tiny token LM training prototypes. The
+existing full BioGPT bridge and training defaults remain unchanged.
