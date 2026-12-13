@@ -286,12 +286,13 @@ public:
             &&(mode==0||bufs.at(b).size>=bytes)&&(mode>1||(m==n&&k)),"Invalid backward op");
         dispatch(130,{a,b,c,a},{m,n,k,mode},U((uint64_t(m)*n+63)/64));
     }
-    void v2Gemm(size_t a,size_t b,size_t c,size_t bias,U m,U n,U k,U flags){
+    void v2Gemm(size_t a,size_t b,size_t c,size_t bias,U m,U n,U k,U flags,bool optimized=true){
         auto sz=[&](size_t i){return bufs.at(i).size/4;};
         req(m&&n&&k&&flags<=7&&sz(a)>=uint64_t(m)*k&&sz(b)>=uint64_t(n)*k&&sz(c)>=uint64_t(m)*n&&(!(flags&4)||sz(bias)>=n),"V2 GEMM shape");
-        if(!(flags&3)&&n%4==0&&k%4==0&&hasVariant(6))
+        bool aligned=n%4==0&&((flags&1)?m%4==0:k%4==0)&&((flags&2)?k%4==0:true);
+        if(optimized&&!(flags&3)&&n%4==0&&k%4==0&&hasVariant(6))
             gemm(a,b,c,bias,m,n,k,(flags&4)?2u:0u,false,6);
-        else dispatch(132,{a,b,c,bias},{m,n,k,flags},(n+31)/32,(m+31)/32);
+        else dispatch(optimized&&aligned&&pipes[135]?135u:132u,{a,b,c,bias},{m,n,k,flags},(n+31)/32,(m+31)/32);
     }
     void v2Attention(size_t a,size_t b,size_t c,U batch,U sequence,U width,U heads,U mode){
         req(batch&&sequence&&width&&heads&&heads<=65535&&width%heads==0&&mode<=7,"V2 attention shape");
