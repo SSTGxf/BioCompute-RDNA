@@ -28,7 +28,7 @@ class Engine{
     VkInstance instance{};VkDevice dev{};VkQueue queue{};VkPhysicalDeviceProperties prop{};
     VkPhysicalDeviceMemoryProperties mem{};VkCommandPool pool{};VkCommandBuffer cmd{};
     VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
-    VkDescriptorPool dp{};std::array<VkPipeline,132> pipes{};std::vector<Buf> bufs;
+    VkDescriptorPool dp{};std::array<VkPipeline,136> pipes{};std::vector<Buf> bufs;
     VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false;bool matrixEnabled=false;bool useArena=false;std::vector<ArenaBlock> arenas;
     U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{};
 public:
@@ -223,6 +223,29 @@ public:
         req(matrixEnabled&&m&&n&&k&&m%16==0&&n%16==0&&k%16==0,"Matrix alignment");
         req(bufs.at(a).size>=uint64_t(m)*k*2&&bufs.at(b).size>=uint64_t(k)*n*2&&bufs.at(c).size>=uint64_t(m)*n*4,"Matrix buffer size");
         dispatch(72,{a,b,c,a},{m,n,k,0},n/16,m/16);
+    }
+    void loadExtra(const std::filesystem::path& dir,U slot,const char* name){
+        req(slot>=127&&slot<pipes.size(),"Invalid extra slot");if(pipes[slot])return;
+        std::ifstream f(dir/name,std::ios::binary|std::ios::ate);req(bool(f),"Missing extra shader");
+        std::streamoff len=f.tellg();req(len>0&&len%4==0&&len<=16*1024*1024,"Invalid shader length");
+        std::vector<U> code(size_t(len)/4);f.seekg(0);req(bool(f.read(reinterpret_cast<char*>(code.data()),len))&&code[0]==0x07230203u,"Extra shader read");
+        VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};si.codeSize=code.size()*4;si.pCode=code.data();VkShaderModule sm{};
+        ck(vkCreateShaderModule(dev,&si,nullptr,&sm),"Extra module");
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.layout=pl;ci.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=sm;ci.stage.pName="main";
+        auto r=vkCreateComputePipelines(dev,pipelineCache,1,&ci,nullptr,&pipes[slot]);vkDestroyShaderModule(dev,sm,nullptr);ck(r,"Extra pipeline");
+    }
+    void splitGemm(size_t a,size_t b,size_t scratch,size_t c,size_t bias,U m,U n,U k,U splits,U flags){
+        req(m&&n&&k&&splits>=2&&splits<=16&&splits<=k&&(flags==0||flags==2||flags==6),"Invalid split-K");
+        auto sz=[&](size_t id){return bufs.at(id).size;};
+        req(sz(a)>=uint64_t(m)*k*4&&sz(b)>=uint64_t(k)*n*4&&sz(scratch)>=uint64_t(m)*n*splits*4&&sz(c)>=uint64_t(m)*n*4&&(!(flags&2)||sz(bias)>=uint64_t(n)*4),"Split-K buffers");
+        dispatch(127,{a,b,scratch,bias},{m,n,k,splits},(n+7)/8,((m+7)/8)*splits);
+        barrier();
+        dispatch(128,{scratch,scratch,c,bias},{m,n,k,splits|((flags&2)?256u:0u)|((flags&4)?512u:0u)},(n+7)/8,(m+7)/8);
+    }
+    void lowGemm(size_t a,size_t b,size_t c,U m,U n,U k,bool fp8){
+        auto need=[&](uint64_t x){return ((x+(fp8?3:1))/(fp8?4:2))*4;};
+        req(m&&n&&k&&bufs.at(a).size>=need(uint64_t(m)*k)&&bufs.at(b).size>=need(uint64_t(k)*n)&&bufs.at(c).size>=uint64_t(m)*n*4,"Low precision buffers");
+        dispatch(129,{a,b,c,a},{m,n,k,U(fp8)},(n+7)/8,(m+7)/8);
     }
     void setArena(bool on){useArena=on;}
     void setDescriptorReuse(bool on){reuseDescriptors=on;}
