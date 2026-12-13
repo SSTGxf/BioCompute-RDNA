@@ -154,11 +154,11 @@ int main(int argc,char** argv){try{
     auto start=std::chrono::steady_clock::now();double initial=0;
     for(U step=0;step<steps;++step){
         r.forward(step);r.backward(step);
-        double loss=r.readLoss();if(step==0){initial=loss;if(evidence)r.save(evidence,true);}
+        double loss=r.readLoss();if(step==0){initial=loss;if(evidence.is_open())r.save(evidence,true);}
         r.update(step+1);std::cout<<"step="<<step+1<<" loss="<<loss<<std::endl;
     }
     r.forward(steps);double last=r.readLoss();
-    if(evidence)r.save(evidence);
+    if(evidence.is_open())r.save(evidence);
     double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
     std::cout<<"initial_loss="<<initial<<" final_loss="<<last<<" training_wall_seconds_including_validation="<<elapsed<<"\n";
     r.e.memoryReport();std::cout<<"PASS\n";return 0;
