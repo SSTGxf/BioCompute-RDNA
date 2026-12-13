@@ -1,7 +1,8 @@
 #define BIOCOMPUTE_NO_MAIN
 #include "engine.cpp"
+struct NumericError:std::runtime_error{using std::runtime_error::runtime_error;};
 struct Options {
-    U accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; bool pooled=true,optimized=true,recompute=false,autotune=false; uint64_t budget=0; std::string initial,stop;
+    U accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; bool pooled=true,optimized=true,recompute=false,autotune=false,mixed=false; uint64_t budget=0; std::string initial,stop;
 };
 struct Param {
     size_t w,next,g,state; U count; std::string name; size_t acc=0,accNext=0;
@@ -11,7 +12,7 @@ struct Layer {
     size_t x,n1,a1,Q,K,V,P,PD,C,R,n2,a2,Z,H,out;
 };
 struct Runtime {
-    Engine e; U B,T,D,A,L,V,R,H,P; float drop,lr; size_t dummy;
+    Engine e; U B,T,D,A,L,V,R,H,P; float drop,lr; size_t dummy,halfA=0,halfB=0;
     std::vector<Param> params; std::vector<Layer> layers;
     size_t emb,pos,fg,fb,X,N,F,logits,losses,tokens,targets;
     size_t scores,tmp,project,ff,dx0,dx1,dy,dz,dh,dn,dr,go,dc,dq,dk,dv,dp,ddp,ds,s1,s2,dhead,dembed,norms,clip,scaled;
@@ -31,6 +32,7 @@ struct Runtime {
     }
     void mm(size_t a,size_t b,size_t c,U m,U n,U k,U flags=0,size_t bias=0){
         size_t d=(flags&4)?bias:dummy;
+        if(options.mixed){e.pack(a,halfA,m*k);e.barrier();e.pack(b,halfB,k*n);e.barrier();e.dispatch(136,{halfA,halfB,c,d},{m,n,k,flags},(n+31)/32,(m+31)/32);e.barrier();return;}
         auto emit=[&](int id){
             if(id<2)e.v2Gemm(a,b,c,d,m,n,k,flags,id==1);
             else e.apexGemm(a,b,c,d,m,n,k,(flags&4)?2u:0u,U(id-2),0);
@@ -77,8 +79,8 @@ struct Runtime {
         shaderDir=dir;B=b;T=t;D=d;A=heads;L=layersN;V=vocab;R=B*T;H=4*D;P=B*A*T*T;drop=dropout;lr=baseLR=rate;
         req(B&&T&&D&&A&&L&&V&&D%A==0&&R<=1024&&V>=2&&drop>=0&&drop<.5&&lr>0&&lr<=.1,"Invalid native shape/config");
         U largest=std::max({V*D,H*D,R*V,R*H,P});e.init(device,dir,uint64_t(largest)*8,true);
-        e.loadExtra(dir,132,"apex_v2_gemm.spv");e.loadExtra(dir,133,"apex_v2_ops.spv");e.loadExtra(dir,134,"apex_v2_attention.spv");e.loadExtra(dir,135,"apex_v2_vector.spv");
-        if(options.budget)e.setAllocationLimit(options.budget);e.setArena(options.pooled);e.setDescriptorReuse(true);dummy=tensor(1);e.upload(dummy,Vec{0});
+        e.loadExtra(dir,132,"apex_v2_gemm.spv");e.loadExtra(dir,133,"apex_v2_ops.spv");e.loadExtra(dir,134,"apex_v2_attention.spv");e.loadExtra(dir,135,"apex_v2_vector.spv");if(options.mixed){e.loadExtra(dir,136,"apex_v2_half.spv");}
+        if(options.budget)e.setAllocationLimit(options.budget);e.setArena(options.pooled);e.setDescriptorReuse(true);dummy=tensor(1);e.upload(dummy,Vec{0});if(options.mixed){halfA=tensor((size_t(largest)+1)/2);halfB=tensor((size_t(largest)+1)/2);}
         emb=weight("token_emb.weight",V*D);pos=weight("pos_emb.weight",T*D);
         for(U i=0;i<L;++i){
             std::string n="blocks."+std::to_string(i)+".";Layer x{};
@@ -162,7 +164,7 @@ struct Runtime {
         e.begin();for(U i=0;i<params.size();++i)op(12,grad(params[i]),dummy,norms,dummy,params[i].count,0,i,1);
         op(13,norms,dummy,clip,dummy,U(params.size()),clipBits,0,1);e.submit();
         // One scalar guard prevents nonfinite gradients from corrupting optimizer state.
-        auto coef=e.download(clip);req(coef.size()==1&&std::isfinite(coef[0])&&coef[0]>0,"Nonfinite gradient norm");
+        auto coef=e.download(clip);if(coef.size()!=1||!std::isfinite(coef[0])||coef[0]<=0)throw NumericError("Nonfinite gradient norm");
         // Reuse one scaled-gradient scratch buffer; each dependency is explicit.
         for(size_t start=0;start<params.size();start+=64){
             e.begin();size_t end=std::min(start+64,params.size());U decayBits;std::memcpy(&decayBits,&options.decay,4);op(19,dummy,dummy,scaled,dummy,rateBits,decayBits,step,1);
@@ -173,7 +175,7 @@ struct Runtime {
             e.submit();for(size_t i=start;i<end;++i)std::swap(params[i].w,params[i].next);
         }
     }
-    double readLoss(){auto a=e.download(losses);double s=0;for(float v:a){req(std::isfinite(v),"Nonfinite loss");s+=v;}return s/R;}
+    double readLoss(){auto a=e.download(losses);double s=0;for(float v:a){if(!std::isfinite(v))throw NumericError("Nonfinite loss");s+=v;}return s/R;}
     void save(std::ostream& f,bool gradients=false){
         auto put=[&](size_t id){auto v=e.download(id);f.write(reinterpret_cast<const char*>(v.data()),v.size()*4);req(bool(f),"Write failed");};
         if(gradients){put(logits);for(auto& p:params)put(p.g);}
@@ -223,8 +225,8 @@ static Options readOptions(const char* path){
     Options o;std::ifstream f(path);req(bool(f),"Options open");std::string line;std::map<std::string,bool> seen;
     while(std::getline(f,line)){if(line.empty()||line[0]=='#')continue;auto at=line.find('=');req(at!=std::string::npos,"Options syntax");auto k=line.substr(0,at),v=line.substr(at+1);req(!seen[k],"Duplicate option");seen[k]=true;
         auto u=[&](U max){return parse(v.c_str(),max);};auto fl=[&](){size_t end=0;float x=std::stof(v,&end);req(end==v.size()&&std::isfinite(x),"Invalid option number");return x;};
-        if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else throw std::runtime_error("Unknown option: "+k);
-    }req(o.accumulation&&o.warmup<=o.schedule&&o.minLR>=0&&o.decay>=0&&o.decay<=1&&o.clip>0,"Invalid options");return o;
+        if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else throw std::runtime_error("Unknown option: "+k);
+    }req(o.accumulation&&o.warmup<=o.schedule&&o.minLR>=0&&o.decay>=0&&o.decay<=1&&o.clip>0&&!(o.mixed&&o.autotune),"Invalid options");return o;
 }
 int main(int argc,char** argv){try{
     Options opt;if(argc>=14&&std::string(argv[argc-2])=="--options"){opt=readOptions(argv[argc-1]);argc-=2;}
@@ -252,13 +254,23 @@ int main(int argc,char** argv){try{
     auto start=std::chrono::steady_clock::now();double initial=0;
     U completed=startStep;
     for(U step=startStep;step<steps;++step){
-        r.clearAccum();double loss=0;for(U micro=0;micro<opt.accumulation;++micro){
-            U serial=step*opt.accumulation+micro;
-            if(dataMode)selectBatch(r,train,42u+serial*0x9e3779b9u);
-            r.forward(serial);r.backward(serial);loss+=r.readLoss()/opt.accumulation;r.accumulate();
+        double loss=0;
+        for(;;){
+            try{
+                r.clearAccum();loss=0;for(U micro=0;micro<opt.accumulation;++micro){
+                    U serial=step*opt.accumulation+micro;
+                    if(dataMode)selectBatch(r,train,42u+serial*0x9e3779b9u);
+                    r.forward(serial);r.backward(serial);loss+=r.readLoss()/opt.accumulation;r.accumulate();
+                }
+                if(step==startStep&&evidence.is_open())r.save(evidence,true);
+                r.update(step+1);break;
+            }catch(const NumericError& ex){
+                if(!r.options.mixed||evidence.is_open())throw;
+                r.options.mixed=false;std::cout<<"precision_fallback=fp32 reason="<<ex.what()<<std::endl;
+            }
         }
-        if(step==startStep){initial=loss;if(evidence.is_open())r.save(evidence,true);}
-        r.update(step+1);completed=step+1;double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+        if(step==startStep)initial=loss;
+        completed=step+1;double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
         std::cout<<"step="<<completed<<" loss="<<loss<<" lr="<<r.lr<<" tokens_per_second="<<(double(completed-startStep)*r.R*opt.accumulation/std::max(.000001,elapsed))<<std::endl;
         if(dataMode&&opt.interval&&completed%opt.interval==0&&completed<steps){auto periodic=std::filesystem::path(argv[15]);periodic+=".step"+std::to_string(completed);r.checkpoint(periodic,completed,dataKey);}
         if(dataMode&&!opt.stop.empty()&&std::filesystem::exists(opt.stop)){std::cout<<"stop_requested=1 checkpointing=1"<<std::endl;break;}
