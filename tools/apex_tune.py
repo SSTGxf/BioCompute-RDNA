@@ -45,14 +45,14 @@ def main():
     hashes={"binary":sha256(exe),"shaders":{x.name:sha256(x) for x in sorted(build.glob("*.spv"))}}
     try:commit=subprocess.check_output(["git","rev-parse","HEAD"],cwd=pathlib.Path(__file__).resolve().parents[1],text=True).strip()
     except (OSError,subprocess.CalledProcessError):commit=None
-    report={"version":"0.9.3","commit":commit,"hashes":hashes,"notes":a.notes,"entries":[],"runs":[]}
+    report={"version":"0.9.3.1","commit":commit,"hashes":hashes,"notes":a.notes,"entries":[],"runs":[]}
     def execute(shape,mode,choice,seed,batch,ep="plain"):
         r=run([exe,mode,*shape,build,a.device,choice,a.repeats,batch,ep,seed],600)
         report["runs"].append(r);return r
     failure=False
     if a.reuse:
         old=json.loads(a.reuse.read_text(encoding="utf-8"))
-        if old.get("version")!="0.9.3" or old.get("status")!="pass" or old.get("hashes")!=hashes:
+        if old.get("version")!="0.9.3.1" or old.get("status")!="pass" or old.get("hashes")!=hashes:
             p.error("Cache version, status or binary/shader hashes mismatch")
         for entry in old["entries"]:
             try:
