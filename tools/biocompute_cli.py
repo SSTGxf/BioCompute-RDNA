@@ -1,4 +1,4 @@
-"""BioCompute v0.9.5 CLI / Control Center process API. No torch in native execution."""
+"""BioCompute v0.9.5.1 CLI / Control Center process API. No torch in native execution."""
 import argparse
 import array
 import json
@@ -11,7 +11,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, asdict
 
-VERSION = "0.9.5"
+VERSION = "0.9.5.1"
 APEX = "V2.1"
 
 @dataclass
@@ -44,6 +44,9 @@ class Settings:
     profile_gpu: bool = False
     fused_qkv: bool = False
     native_half: bool = False
+    rdna4: bool = False
+    matrix: bool = False
+    matrix_wave: int = 32
     cache_file: str = ""
 
     def validate(self):
@@ -59,7 +62,8 @@ class Settings:
             v=getattr(self,key)
             if not math.isfinite(v) or not lo<=v<=hi: raise ValueError(f"Invalid {key}")
         if self.warmup>self.schedule: raise ValueError("Warmup exceeds schedule horizon")
-        if any(type(getattr(self,k)) is not bool for k in ("pooled","optimized","recompute","autotune","mixed","fast_path","profile_gpu","fused_qkv","native_half")) or (self.autotune and self.mixed) or (self.native_half and not self.mixed) or (self.fused_qkv and not self.fast_path): raise ValueError("Invalid kernel/pool toggle or conflicting mixed/autotune modes")
+        if any(type(getattr(self,k)) is not bool for k in ("pooled","optimized","recompute","autotune","mixed","fast_path","profile_gpu","fused_qkv","native_half","rdna4","matrix")) or (self.autotune and self.mixed) or (self.native_half and not self.mixed) or (self.fused_qkv and not self.fast_path): raise ValueError("Invalid kernel/pool toggle or conflicting mixed/autotune modes")
+        if (self.rdna4 and not self.fast_path) or (self.matrix and (not self.rdna4 or not self.mixed or self.native_half)) or self.matrix_wave not in (32,64): raise ValueError("Invalid RDNA4/matrix settings")
         return self
 
 def exe(s,name):
@@ -78,7 +82,7 @@ def native(s):
 
 def options_file(s,path,initial="",stop=""):
     s.validate()
-    values={k:getattr(s,k) for k in ("accumulation","warmup","schedule","min_lr","decay","clip","interval","budget_mib","pooled","optimized","recompute","autotune","mixed","fast_path","profile_gpu","fused_qkv","native_half")}
+    values={k:getattr(s,k) for k in ("accumulation","warmup","schedule","min_lr","decay","clip","interval","budget_mib","pooled","optimized","recompute","autotune","mixed","fast_path","profile_gpu","fused_qkv","native_half","rdna4","matrix","matrix_wave")}
     if s.cache_file: values["cache_file"]=str(Path(s.cache_file).resolve())
     if initial: values["initial_weights"]=str(Path(initial).resolve())
     if stop: values["stop_file"]=str(Path(stop).resolve())
@@ -104,7 +108,7 @@ def benchmark_command(s,precision="fp32",shape=(128,640,640),choice="auto",repea
 def generate_command(s,checkpoint,prompt,output,count,options):
     if not 1<=int(count)<=1024:raise ValueError("Generation count must be 1..1024")
     if not Path(checkpoint).is_file() or not Path(prompt).is_file() or Path(output).exists(): raise ValueError("Existing model/prompt and new output required")
-    cfg=Settings(**asdict(s));cfg.batch=1;cfg.accumulation=1;cfg.mixed=False;cfg.autotune=False;cfg.native_half=False
+    cfg=Settings(**asdict(s));cfg.batch=1;cfg.accumulation=1;cfg.mixed=False;cfg.autotune=False;cfg.native_half=False;cfg.matrix=False
     return native(cfg)+["--generate",str(Path(checkpoint).resolve()),str(Path(prompt).resolve()),str(Path(output).resolve()),str(int(count))]+options_file(cfg,options)
 
 def load_yaml(path,settings=None):

@@ -50,7 +50,7 @@ public:
         for(auto& block:arenas)if(block.memory)vkFreeMemory(dev,block.memory,nullptr);
         vkDestroyDevice(dev,nullptr);}if(instance)vkDestroyInstance(instance,nullptr);}
     void init(U idx,const std::filesystem::path& dir,VkDeviceSize staging,bool tuned=false,U requestedSubgroup=0,bool enableMatrix=false,U requestedFormat=0,U requestedDepth=16,bool retainDescriptors=false){
-        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.4.1";
+        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.5.1";
         U loader=VK_API_VERSION_1_0;
         auto enumerateVersion=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(vkGetInstanceProcAddr(VK_NULL_HANDLE,"vkEnumerateInstanceVersion"));
         if(enumerateVersion)ck(enumerateVersion(&loader),"instance version");
@@ -271,10 +271,10 @@ public:
         ci.stage.flags=VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT_EXT;
         auto r=vkCreateComputePipelines(dev,pipelineCache,1,&ci,nullptr,&pipes[72]);vkDestroyShaderModule(dev,sm,nullptr);ck(r,"Matrix pipeline");
     }
-    void matrixGemm(size_t a,size_t b,size_t c,U m,U n,U k){
-        req(matrixEnabled&&m&&n&&k&&m%16==0&&n%16==0&&k%matrixDepth==0,"Matrix alignment");
+    void matrixGemm(size_t a,size_t b,size_t c,U m,U n,U k,U flags=0){
+        req(matrixEnabled&&m&&n&&k&&m%16==0&&n%16==0&&k%matrixDepth==0&&flags<=3&&(!flags||matrixFormat==0),"Matrix alignment");
         req(bufs.at(a).size>=uint64_t(m)*k*(matrixFormat==2?1:2)&&bufs.at(b).size>=uint64_t(k)*n*(matrixFormat==2?1:2)&&bufs.at(c).size>=uint64_t(m)*n*4,"Matrix buffer size");
-        dispatch(72,{a,b,c,a},{m,n,k,0},n/16,m/16);
+        dispatch(72,{a,b,c,a},{m,n,k,flags},n/16,m/16);
     }
     void loadExtra(const std::filesystem::path& dir,U slot,const char* name){
         req(slot>=127&&slot<pipes.size(),"Invalid extra slot");if(pipes[slot])return;
@@ -549,6 +549,8 @@ public:
     }
     void zero(size_t id){vkCmdFillBuffer(cmd,bufs.at(id).b,0,VK_WHOLE_SIZE,0);}
     bool hasNativeHalf()const{return nativeHalf;}
+    bool isRDNA4Target()const{return prop.vendorID==0x1002&&std::string(prop.deviceName).find("9070 XT")!=std::string::npos;}
+    uint64_t localHeapBytes()const{uint64_t total=0;for(U i=0;i<mem.memoryHeapCount;++i)if(mem.memoryHeaps[i].flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)total+=mem.memoryHeaps[i].size;return total;}
     void memoryReport(){size_t pooled=0;for(auto& b:bufs)if(b.pooled)++pooled;
         std::cout<<"allocated_bytes_including_staging="<<allocated<<" buffers="<<bufs.size()
                  <<" allocations="<<bufs.size()-pooled+arenas.size()<<" pooled_buffers="<<pooled<<" arena_blocks="<<arenas.size()<<"\n";}

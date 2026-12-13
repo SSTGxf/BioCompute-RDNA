@@ -40,12 +40,12 @@ class App:
         self.vars={k:tk.StringVar(value=str(getattr(self.settings,k))) for k in FIELDS}
         self.pool=tk.BooleanVar(value=self.settings.pooled);self.opt=tk.BooleanVar(value=self.settings.optimized)
         self.sensor_id=tk.StringVar(value=self.prefs.get("sensor_id",""));self.sensor_name=tk.StringVar(value=self.prefs.get("sensor_name",""));self.sensor_status=tk.StringVar(value="No sensor adapter selected")
-        self.cache=tk.BooleanVar(value=bool(self.settings.cache_file) or not self.prefs.get("cache_disabled",False));self.recompute=tk.BooleanVar(value=self.settings.recompute);self.autotune=tk.BooleanVar(value=self.settings.autotune);self.mixed=tk.BooleanVar(value=self.settings.mixed);self.fast=tk.BooleanVar(value=self.settings.fast_path);self.qkv=tk.BooleanVar(value=self.settings.fused_qkv);self.nativehalf=tk.BooleanVar(value=self.settings.native_half);self.gpuprof=tk.BooleanVar(value=self.settings.profile_gpu)
+        self.cache=tk.BooleanVar(value=bool(self.settings.cache_file) or not self.prefs.get("cache_disabled",False));self.recompute=tk.BooleanVar(value=self.settings.recompute);self.autotune=tk.BooleanVar(value=self.settings.autotune);self.mixed=tk.BooleanVar(value=self.settings.mixed);self.fast=tk.BooleanVar(value=self.settings.fast_path);self.qkv=tk.BooleanVar(value=self.settings.fused_qkv);self.nativehalf=tk.BooleanVar(value=self.settings.native_half);self.gpuprof=tk.BooleanVar(value=self.settings.profile_gpu);self.rdna4=tk.BooleanVar(value=self.settings.rdna4);self.matrix=tk.BooleanVar(value=self.settings.matrix);self.wave=tk.StringVar(value=str(self.settings.matrix_wave))
         self.paths={k:tk.StringVar(value=self.prefs.get(k,"")) for k in ("train","val","output","resume","initial","tokenizer","prompt","checkpoint")}
         top=ttk.Frame(root,padding=18);top.pack(fill="x")
         ttk.Label(top,text="BIOCOMPUTE",style="Heading.TLabel").pack(side="left")
         ttk.Label(top,text=f"  {VERSION}  /  APEX TECH {APEX}  /  CONTROL CENTER V1",foreground=MUTED).pack(side="left",padx=14)
-        self.status=tk.StringVar(value="Idle • RX 5700 XT research target");ttk.Label(top,textvariable=self.status).pack(side="right")
+        self.status=tk.StringVar(value="Idle • RX 5700 XT / RX 9070 XT");ttk.Label(top,textvariable=self.status).pack(side="right")
         nb=ttk.Notebook(root);nb.pack(fill="both",expand=True,padx=18,pady=(0,12))
         pages={name:ttk.Frame(nb,padding=15) for name in ("Overview","Hardware","Training","Apex Tech","Memory","Benchmark","Generate","Diagnostics","Settings")}
         for name,page in pages.items():nb.add(page,text=name)
@@ -88,6 +88,9 @@ class App:
         ttk.Checkbutton(p,text="Experimental native FP16 products (requires mixed precision)",variable=self.nativehalf).pack(anchor="w",pady=4)
         ttk.Checkbutton(p,text="GPU timestamp profiling (not for speed comparisons)",variable=self.gpuprof).pack(anchor="w",pady=4)
         ttk.Label(p,text="Autotune and mixed precision are mutually exclusive. Native FP16 products require device support; split-K training and wavefront overrides remain unavailable.",wraplength=850,foreground=MUTED).pack(anchor="w",pady=20)
+        ttk.Checkbutton(p,text="RX 9070 XT profile (requires fast path and matching adapter)",variable=self.rdna4).pack(anchor="w",pady=4)
+        ttk.Checkbutton(p,text="Experimental cooperative matrix training (requires RDNA4 and mixed)",variable=self.matrix).pack(anchor="w",pady=4)
+        ttk.Combobox(p,textvariable=self.wave,values=("32","64"),state="readonly",width=8).pack(anchor="w")
         p=pages["Memory"];self.title(p,"Memory manager","Allocation cap includes staging; it is not a measurement of total system VRAM usage.")
         self.field_grid(p,("budget_mib",),1)
         ttk.Checkbutton(p,text="Enable device-local pooled allocation",variable=self.pool).pack(anchor="w",pady=12)
@@ -134,7 +137,7 @@ class App:
     def cfg(self):
         defaults=Settings();vals={}
         for k,v in self.vars.items():vals[k]=type(getattr(defaults,k))(v.get())
-        return Settings(**vals,pooled=self.pool.get(),optimized=self.opt.get(),recompute=self.recompute.get(),autotune=self.autotune.get(),mixed=self.mixed.get(),fast_path=self.fast.get(),fused_qkv=self.qkv.get(),native_half=self.nativehalf.get(),profile_gpu=self.gpuprof.get(),cache_file=str(HOME/f"pipeline-{vals['device']}.bin") if self.cache.get() else "").validate()
+        return Settings(**vals,pooled=self.pool.get(),optimized=self.opt.get(),recompute=self.recompute.get(),autotune=self.autotune.get(),mixed=self.mixed.get(),fast_path=self.fast.get(),fused_qkv=self.qkv.get(),native_half=self.nativehalf.get(),profile_gpu=self.gpuprof.get(),rdna4=self.rdna4.get(),matrix=self.matrix.get(),matrix_wave=int(self.wave.get()),cache_file=str(HOME/f"pipeline-{vals['device']}.bin") if self.cache.get() else "").validate()
     def save(self):
         try:
             payload={"engine":asdict(self.cfg()),"paths":{**{k:v.get() for k,v in self.paths.items()},"sensor_id":self.sensor_id.get(),"sensor_name":self.sensor_name.get(),"cache_disabled":not self.cache.get()}}

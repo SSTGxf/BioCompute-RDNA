@@ -50,6 +50,9 @@ def main():
     def run(label,build,fast,old=False):
         s=Settings(**asdict(cfg));s.build=str(build.resolve());s.fast_path=fast
         s.fused_qkv=cfg.fused_qkv and fast
+        s.rdna4=cfg.rdna4 and fast
+        s.matrix=cfg.matrix and fast
+        if cfg.matrix:raise ValueError("Use matched FP32 or packed FP32 arithmetic for this comparison; matrix arithmetic is a separate experiment")
         # Native half is compared only against the same candidate runtime with identical arithmetic.
         if old and s.native_half:raise ValueError("v0.9.4.1 has no native-half training path")
         # Cache warmth and profiling must not differ across the A/B test.
@@ -58,7 +61,7 @@ def main():
         cmd=train_command(s,a.train,a.val,checkpoint,options,initial=a.initial)
         if old:
             options.write_text("".join(line for line in options.read_text().splitlines(keepends=True)
-                                       if not line.startswith(("fast_path=","profile_gpu=","fused_qkv=","native_half="))),encoding="utf-8")
+                                       if not line.startswith(("fast_path=","profile_gpu=","fused_qkv=","native_half=","rdna4=","matrix=","matrix_wave="))),encoding="utf-8")
         start=time.perf_counter()
         with (out/(label+".log")).open("w",encoding="utf-8") as log:
             result=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT)

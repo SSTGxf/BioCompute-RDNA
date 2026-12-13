@@ -18,8 +18,10 @@ void main(){
     for(uint t=0u;t<p.k;t+=16u){
         coopmat<float16_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA> ma;
         coopmat<float16_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB> mb;
-        coopMatLoad(ma,a,r*p.k+t,p.k,gl_CooperativeMatrixLayoutRowMajor);
-        coopMatLoad(mb,b,t*p.n+col,p.n,gl_CooperativeMatrixLayoutRowMajor);
+        if((p.flags&1u)!=0u)coopMatLoad(ma,a,t*p.m+r,p.m,gl_CooperativeMatrixLayoutColumnMajor);
+        else coopMatLoad(ma,a,r*p.k+t,p.k,gl_CooperativeMatrixLayoutRowMajor);
+        if((p.flags&2u)!=0u)coopMatLoad(mb,b,col*p.k+t,p.k,gl_CooperativeMatrixLayoutColumnMajor);
+        else coopMatLoad(mb,b,t*p.n+col,p.n,gl_CooperativeMatrixLayoutRowMajor);
         acc=coopMatMulAdd(ma,mb,acc);
     }
     coopMatStore(acc,c,r*p.n+col,p.n,gl_CooperativeMatrixLayoutRowMajor);

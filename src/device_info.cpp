@@ -4,7 +4,7 @@
 #include <cstring>
 #include <cstdint>
 int main(){
-    VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.4.1";ai.apiVersion=VK_API_VERSION_1_1;
+    VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.5.1";ai.apiVersion=VK_API_VERSION_1_1;
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};ci.pApplicationInfo=&ai;VkInstance inst{};
     if(vkCreateInstance(&ci,nullptr,&inst)!=VK_SUCCESS){std::cerr<<"Vulkan instance failed\n";return 1;}
     uint32_t count=0;auto status=vkEnumeratePhysicalDevices(inst,&count,nullptr);
