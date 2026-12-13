@@ -165,7 +165,7 @@ def main():
     if a.list_gpus:
         print(json.dumps(inventory(connect()),indent=2));return 0
     if (not a.out or a.out.exists() or not 1<=a.seconds<=300 or not 0<=a.warmup<=120
-            or not 1<=a.batch<=16 or not 0<=a.variant<=3 or not 0<=a.device<=1024
+            or not 1<=a.batch<=16 or not 0<=a.variant<=6 or not 0<=a.device<=1024
             or any(not 1<=x<=1024 for x in a.shape)
             or not (a.no_telemetry or a.sensor_gpu)):
         p.error("Invalid arguments; new output and explicit sensor GPU (or --no-telemetry) required")
