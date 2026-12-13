@@ -63,7 +63,7 @@ def main():
                 if base[0]!=key["identity"] or base[1]["timing_source"]!=key["timing_source"] or int(base[1]["baseline_variant"])!=key["baseline_variant"]:
                     raise ValueError("Cache device, driver or timing scope mismatch")
                 winner=entry["winner"]
-                if not isinstance(winner,int) or not -1<=winner<18:raise ValueError("Invalid cache candidate")
+                if not isinstance(winner,int) or not -1<=winner<36:raise ValueError("Invalid cache candidate")
                 checked=base if winner==-1 else extract(execute(shape,mode,winner,987,batch,ep))
                 if checked[0]!=base[0] or checked[1]["timing_source"]!=base[1]["timing_source"]:raise ValueError("Device or timing changed")
                 gain=base[2][-1]/checked[2][winner]
