@@ -76,6 +76,12 @@ void main(){
   v=sum64(v);if(lane==0u)c[0]=isnan(v)||isinf(v)?uintBitsToFloat(0x7fc00000u):min(1.0,uintBitsToFloat(p.n)/(sqrt(v)+1e-6));
  }else if(p.flags==14u){
   for(uint i=g*64u+lane;i<p.m;i+=gl_NumWorkGroups.x*64u)c[i]=a[i]*b[0];
+ }else if(p.flags==15u){ // Sinclair AdamW: beta1 .9, beta2 .95, weight decay .01
+  float lr=uintBitsToFloat(p.n),bc1=1.0-pow(.9,float(p.k)),bc2=1.0-pow(.95,float(p.k));
+  for(uint i=g*64u+lane;i<p.m;i+=gl_NumWorkGroups.x*64u){
+   float grad=b[i],mom=.9*d[i]+.1*grad,var=.95*d[p.m+i]+.05*grad*grad;
+   d[i]=mom;d[p.m+i]=var;c[i]=a[i]*(1.0-lr*.01)-lr*(mom/bc1)/(sqrt(var/bc2)+1e-8);
+  }
  }else if(p.flags==11u){ // gradient scale
   float scale=uintBitsToFloat(p.n);
   for(uint i=g*64u+lane;i<p.m;i+=gl_NumWorkGroups.x*64u)c[i]=a[i]*scale;
