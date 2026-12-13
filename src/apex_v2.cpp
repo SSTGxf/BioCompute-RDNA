@@ -50,7 +50,7 @@ struct Runtime {
         B=b;T=t;D=d;A=heads;L=layersN;V=vocab;R=B*T;H=4*D;P=B*A*T*T;drop=dropout;lr=rate;
         req(B&&T&&D&&A&&L&&V&&D%A==0&&R<=1024&&V>=2&&drop>=0&&drop<.5&&lr>0&&lr<=.1,"Invalid native shape/config");
         U largest=std::max({V*D,H*D,R*V,R*H,P});e.init(device,dir,uint64_t(largest)*4,true);
-        e.loadExtra(dir,132,"apex_v2_gemm.spv");e.loadExtra(dir,133,"apex_v2_ops.spv");e.loadExtra(dir,134,"apex_v2_attention.spv");
+        e.loadExtra(dir,132,"apex_v2_gemm.spv");e.loadExtra(dir,133,"apex_v2_ops.spv");e.loadExtra(dir,134,"apex_v2_attention.spv");e.loadExtra(dir,135,"apex_v2_vector.spv");
         e.setArena(true);e.setDescriptorReuse(true);dummy=tensor(1);e.upload(dummy,Vec{0});
         emb=weight("token_emb.weight",V*D);pos=weight("pos_emb.weight",T*D);
         for(U i=0;i<L;++i){
@@ -125,9 +125,14 @@ struct Runtime {
         op(13,norms,dummy,clip,dummy,U(params.size()),clipBits,0,1);e.submit();
         // One scalar guard prevents nonfinite gradients from corrupting optimizer state.
         auto coef=e.download(clip);req(coef.size()==1&&std::isfinite(coef[0])&&coef[0]>0,"Nonfinite gradient norm");
-        for(auto& p:params){
-            e.begin();op(14,p.g,clip,scaled,dummy,p.count,0,0,std::min<U>(4096,(p.count+63)/64));
-            e.training(p.w,scaled,p.next,p.state,p.count,rateBits,step,5);e.barrier();e.submit();std::swap(p.w,p.next);
+        // Reuse one scaled-gradient scratch buffer; each dependency is explicit.
+        for(size_t start=0;start<params.size();start+=64){
+            e.begin();size_t end=std::min(start+64,params.size());
+            for(size_t i=start;i<end;++i){auto& p=params[i];
+                op(14,p.g,clip,scaled,dummy,p.count,0,0,std::min<U>(4096,(p.count+63)/64));
+                e.training(p.w,scaled,p.next,p.state,p.count,rateBits,step,5);e.barrier();
+            }
+            e.submit();for(size_t i=start;i<end;++i)std::swap(params[i].w,params[i].next);
         }
     }
     double readLoss(){auto a=e.download(losses);double s=0;for(float v:a){req(std::isfinite(v),"Nonfinite loss");s+=v;}return s/R;}
