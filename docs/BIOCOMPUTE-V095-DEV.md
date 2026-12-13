@@ -69,3 +69,8 @@ Omit `--control-build` to compare the two paths in the candidate build. Repeat f
 - `fused_qkv=1` (requires fast path) combines three forward projections in one wider GEMM, stages the existing weights in original order, and splits outputs back into Q/K/V. Backward and checkpoint ABI unchanged. Copies may offset any GEMM gain; benchmark independently.
 - `native_half=1` (requires mixed precision) uses capability-gated binary16 rounded products accumulated in FP32, keeping FP32 master weights and moments. Unsupported devices retain packed-input FP32 arithmetic and report `native_half_active=0`; nonfinite fallback disables mixed mode. This is experimental and not default. Accuracy and performance must be compared at matched precision; dynamic loss scaling is not implemented.
 - Control Center exposes both options and GPU profiling. Default candidate remains conservative, with fast path opt-in and the two experiments off.
+
+## Sixth implementation — tiled attention value and barrier refinements
+- Tile P·V, dS·K, Pᵀ·dContext and dSᵀ·Q using shared memory. The existing causal mask and attention gradient definitions remain unchanged; softmax remains the existing stable implementation.
+- Narrow selected compute barriers to compute/transfer dependencies; eliminate per-parameter barriers for disjoint gradient-norm partial writes and independent AdamW tensors. Preserve full barriers for staging transfers and command boundaries. GPU validation of the dependency model remains required.
+- Full command graph replay, dynamic loss scaling, and background checkpoint I/O remain unimplemented. The candidate is not a production release.

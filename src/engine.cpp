@@ -30,7 +30,7 @@ class Engine{
     VkInstance instance{};VkDevice dev{};VkQueue queue{};VkPhysicalDeviceProperties prop{};
     VkPhysicalDeviceMemoryProperties mem{};VkCommandPool pool{};VkCommandBuffer cmd{};
     VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
-    VkDescriptorPool dp{};std::array<VkPipeline,141> pipes{};std::vector<Buf> bufs;
+    VkDescriptorPool dp{};std::array<VkPipeline,142> pipes{};std::vector<Buf> bufs;
     VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false;bool matrixEnabled=false;U matrixFormat=0,matrixDepth=16;bool useArena=false;std::vector<ArenaBlock> arenas;std::array<AsyncSlot,2> asyncSlots{};U asyncIndex{};
     uint64_t syncSubmissions=0,gpuSamples=0; double syncWallMs=0,gpuWallMs=0;bool profileGpu=false;
     U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{},allocationLimit=std::numeric_limits<VkDeviceSize>::max();std::filesystem::path cachePath;
@@ -321,6 +321,7 @@ public:
         req(sz(b)>=(mode==5?p:mode==1?1:x),"V2 attention input");
         U groups=soft?U(p/sequence):U(std::min<uint64_t>(4096,((score?p:x)+63)/64));
         if(fast&&score&&pipes[137])dispatch(137,{a,b,c,a},{batch,sequence,width,(heads<<16)|mode},(sequence+7)/8,((sequence+7)/8)*batch*heads);
+        else if(fast&&!soft&&!score&&pipes[141])dispatch(141,{a,b,c,a},{batch,sequence,width,(heads<<16)|mode},(width/heads+7)/8,((sequence+7)/8)*batch*heads);
         else dispatch(134,{a,b,c,a},{batch,sequence,width,(heads<<16)|mode},groups);
     }
     uint64_t v2Allocated()const{return allocated;}
@@ -399,6 +400,7 @@ public:
     void begin(){descriptors.clear();ck(vkResetCommandBuffer(cmd,0),"reset command");ck(vkResetDescriptorPool(dev,dp,0),"reset descriptors");VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};ck(vkBeginCommandBuffer(cmd,&bi),"begin");if(profileGpu)startTime();}
     void barrier(VkPipelineStageFlags src=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VkPipelineStageFlags dst=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VkAccessFlags sa=VK_ACCESS_MEMORY_WRITE_BIT,VkAccessFlags da=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT){
         VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};b.srcAccessMask=sa;b.dstAccessMask=da;vkCmdPipelineBarrier(cmd,src,dst,0,1,&b,0,nullptr,0,nullptr);}
+    void computeBarrier(){barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_SHADER_READ_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT);}
     void copy(size_t a,size_t b,VkDeviceSize bytes){req(a!=b&&bytes<=bufs.at(a).size&&bytes<=bufs.at(b).size,"Invalid copy");VkBufferCopy c{0,0,bytes};vkCmdCopyBuffer(cmd,bufs[a].b,bufs[b].b,1,&c);}
     void copyAt(size_t a,size_t b,VkDeviceSize bytes,VkDeviceSize offset){req(a!=b&&bytes<=bufs.at(a).size&&offset<=bufs.at(b).size&&bytes<=bufs.at(b).size-offset,"Invalid offset copy");VkBufferCopy c{0,offset,bytes};vkCmdCopyBuffer(cmd,bufs[a].b,bufs[b].b,1,&c);}
     void poison(size_t i){vkCmdFillBuffer(cmd,bufs.at(i).b,0,VK_WHOLE_SIZE,0x7fc00000u);}
