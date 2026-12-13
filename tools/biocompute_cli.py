@@ -40,6 +40,7 @@ class Settings:
     recompute: bool = False
     autotune: bool = False
     mixed: bool = False
+    cache_file: str = ""
 
     def validate(self):
         bounds = {"device":(0,1024),"batch":(1,8),"context":(1,128),"width":(1,640),
@@ -74,6 +75,7 @@ def native(s):
 def options_file(s,path,initial="",stop=""):
     s.validate()
     values={k:getattr(s,k) for k in ("accumulation","warmup","schedule","min_lr","decay","clip","interval","budget_mib","pooled","optimized","recompute","autotune","mixed")}
+    if s.cache_file: values["cache_file"]=str(Path(s.cache_file).resolve())
     if initial: values["initial_weights"]=str(Path(initial).resolve())
     if stop: values["stop_file"]=str(Path(stop).resolve())
     if any("\n" in str(v) or "\r" in str(v) for v in values.values()): raise ValueError("Invalid option path")
