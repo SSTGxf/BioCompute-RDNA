@@ -333,7 +333,7 @@ endforeach()
 add_test(NAME apex_matrix_low_invalid COMMAND biocompute_apex_matrix_low fp8 17 16 32 "${CMAKE_CURRENT_BINARY_DIR}" 0 32 32 3)
 set_tests_properties(apex_matrix_low_invalid PROPERTIES WILL_FAIL TRUE)
 
-foreach(SHADER apex_v2_gemm apex_v2_ops apex_v2_attention)
+foreach(SHADER apex_v2_gemm apex_v2_ops apex_v2_attention apex_v2_vector)
   add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv"
     COMMAND Vulkan::glslc --target-env=vulkan1.1 -O "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}.comp" VERBATIM)
