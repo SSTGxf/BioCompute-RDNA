@@ -348,3 +348,8 @@ add_test(NAME apex_v2_dropout COMMAND biocompute_apex_v2 2 3 6 3 2 13 3 "${CMAKE
 add_test(NAME apex_v2_invalid COMMAND biocompute_apex_v2 2 4 7 2 2 16 1 "${CMAKE_CURRENT_BINARY_DIR}" 0 0 .001)
 set_tests_properties(apex_v2_invalid PROPERTIES WILL_FAIL TRUE)
 set_tests_properties(apex_v2_multilayer apex_v2_dropout PROPERTIES TIMEOUT 120)
+
+if(Python3_Interpreter_FOUND)
+  add_test(NAME apex_v2_resume COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_apex_v2_resume.py" "$<TARGET_FILE:biocompute_apex_v2>" "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(apex_v2_resume PROPERTIES TIMEOUT 180)
+endif()
