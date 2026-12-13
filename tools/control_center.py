@@ -38,6 +38,7 @@ class App:
         except (OSError,ValueError,TypeError,KeyError):pass
         self.vars={k:tk.StringVar(value=str(getattr(self.settings,k))) for k in FIELDS}
         self.pool=tk.BooleanVar(value=self.settings.pooled);self.opt=tk.BooleanVar(value=self.settings.optimized)
+        self.recompute=tk.BooleanVar(value=self.settings.recompute);self.autotune=tk.BooleanVar(value=self.settings.autotune);self.mixed=tk.BooleanVar(value=self.settings.mixed)
         self.paths={k:tk.StringVar(value=self.prefs.get(k,"")) for k in ("train","val","output","resume","initial","tokenizer","prompt","checkpoint")}
         top=ttk.Frame(root,padding=18);top.pack(fill="x")
         ttk.Label(top,text="BIOCOMPUTE",style="Heading.TLabel").pack(side="left")
@@ -69,10 +70,13 @@ class App:
         p=pages["Apex Tech"];self.title(p,"Apex Tech V2","Choose the actual FP32 native dispatch path. No unimplemented switch is presented as functional.")
         ttk.Checkbutton(p,text="Optimized aligned GEMM (vector / legacy v6 where eligible)",variable=self.opt).pack(anchor="w",pady=12)
         ttk.Label(p,text="Off = scalar direct-transpose reference. Unaligned operations automatically use scalar fallback.",wraplength=820).pack(anchor="w")
-        ttk.Label(p,text="Runtime precision: FP32. Mixed precision, per-kernel autotune, split-K training and wavefront overrides are not enabled.",wraplength=850,foreground=MUTED).pack(anchor="w",pady=20)
+        ttk.Checkbutton(p,text="Runtime shape autotune (first-use scalar validation and timing)",variable=self.autotune).pack(anchor="w",pady=8)
+        ttk.Checkbutton(p,text="Experimental packed FP16 inputs / FP32 accumulation (nonfinite fallback)",variable=self.mixed).pack(anchor="w",pady=8)
+        ttk.Label(p,text="Autotune and mixed precision are mutually exclusive. Native FP16 arithmetic, split-K training and wavefront overrides are not enabled.",wraplength=850,foreground=MUTED).pack(anchor="w",pady=20)
         p=pages["Memory"];self.title(p,"Memory manager","Allocation cap includes staging; it is not a measurement of total system VRAM usage.")
         self.field_grid(p,("budget_mib",),1)
         ttk.Checkbutton(p,text="Enable device-local pooled allocation",variable=self.pool).pack(anchor="w",pady=12)
+        ttk.Checkbutton(p,text="Activation checkpointing (recompute layer activations)",variable=self.recompute).pack(anchor="w",pady=12)
         ttk.Label(p,textvariable=self.metrics["allocated_bytes_including_staging"]).pack(anchor="w")
         p=pages["Benchmark"];self.title(p,"Apex benchmark","Runs verified GEMM benchmarks. Native FP16 is a benchmark mode, not native training precision.")
         self.prec=tk.StringVar(value="fp32");self.shape=tk.StringVar(value="128 640 640");self.choice=tk.StringVar(value="auto");self.bbatch=tk.StringVar(value="1")
@@ -114,7 +118,7 @@ class App:
     def cfg(self):
         defaults=Settings();vals={}
         for k,v in self.vars.items():vals[k]=type(getattr(defaults,k))(v.get())
-        return Settings(**vals,pooled=self.pool.get(),optimized=self.opt.get()).validate()
+        return Settings(**vals,pooled=self.pool.get(),optimized=self.opt.get(),recompute=self.recompute.get(),autotune=self.autotune.get(),mixed=self.mixed.get()).validate()
     def save(self):
         try:
             payload={"engine":asdict(self.cfg()),"paths":{k:v.get() for k,v in self.paths.items()}}
