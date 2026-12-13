@@ -10,6 +10,7 @@ import tempfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from dataclasses import asdict
+from endurance_report import connect,inventory,pick_sensors,finite_value
 from biocompute_cli import (Settings,VERSION,APEX,train_command,benchmark_command,
     generate_command,load_yaml,export_corpus,read_ids,write_ids,BPE,exe)
 
@@ -30,7 +31,7 @@ class App:
         style.configure("TNotebook",background=BG);style.configure("TNotebook.Tab",padding=(16,10))
         style.configure("Heading.TLabel",font=("Segoe UI",23,"bold"),foreground=ACCENT)
         self.events=queue.Queue();self.proc=None;self.busy=False;self.stopfile=None;self.temp=None;self.finished=None
-        self.points=[];self.settings=Settings();self.prefs={}
+        self.points=[];self.settings=Settings();self.prefs={};self.sensor_busy=False
         HOME.mkdir(parents=True,exist_ok=True)
         try:
             payload=json.loads((HOME/"settings.json").read_text(encoding="utf-8"))
@@ -38,6 +39,7 @@ class App:
         except (OSError,ValueError,TypeError,KeyError):pass
         self.vars={k:tk.StringVar(value=str(getattr(self.settings,k))) for k in FIELDS}
         self.pool=tk.BooleanVar(value=self.settings.pooled);self.opt=tk.BooleanVar(value=self.settings.optimized)
+        self.sensor_id=tk.StringVar(value=self.prefs.get("sensor_id",""));self.sensor_name=tk.StringVar(value=self.prefs.get("sensor_name",""));self.sensor_status=tk.StringVar(value="No sensor adapter selected")
         self.recompute=tk.BooleanVar(value=self.settings.recompute);self.autotune=tk.BooleanVar(value=self.settings.autotune);self.mixed=tk.BooleanVar(value=self.settings.mixed)
         self.paths={k:tk.StringVar(value=self.prefs.get(k,"")) for k in ("train","val","output","resume","initial","tokenizer","prompt","checkpoint")}
         top=ttk.Frame(root,padding=18);top.pack(fill="x")
@@ -45,7 +47,7 @@ class App:
         ttk.Label(top,text=f"  {VERSION}  /  APEX TECH {APEX}  /  CONTROL CENTER V1",foreground=MUTED).pack(side="left",padx=14)
         self.status=tk.StringVar(value="Idle • RX 5700 XT research target");ttk.Label(top,textvariable=self.status).pack(side="right")
         nb=ttk.Notebook(root);nb.pack(fill="both",expand=True,padx=18,pady=(0,12))
-        pages={name:ttk.Frame(nb,padding=15) for name in ("Overview","Training","Apex Tech","Memory","Benchmark","Generate","Diagnostics","Settings")}
+        pages={name:ttk.Frame(nb,padding=15) for name in ("Overview","Hardware","Training","Apex Tech","Memory","Benchmark","Generate","Diagnostics","Settings")}
         for name,page in pages.items():nb.add(page,text=name)
         p=pages["Overview"];self.title(p,"Compute overview","Live values come from engine output; physical sensors require an external provider.")
         self.metrics={k:tk.StringVar(value="—") for k in ("device","parameters","step","loss","lr","tokens_per_second","validation_loss","allocated_bytes_including_staging")}
@@ -57,6 +59,15 @@ class App:
             ttk.Label(cell,textvariable=v,font=("Segoe UI",13,"bold"),wraplength=225).pack(anchor="w")
         self.chart=tk.Canvas(p,bg=PANEL,height=230,highlightthickness=0);self.chart.pack(fill="both",expand=True,pady=12)
         self.chart.bind("<Configure>",lambda _:self.draw())
+        p=pages["Hardware"];self.title(p,"Hardware and telemetry","Vulkan inventory and optional LibreHardwareMonitor live sensors. Match the WMI adapter manually to the selected Vulkan device.")
+        ttk.Button(p,text="Refresh Vulkan adapter inventory",command=self.inventory).pack(anchor="w",pady=5)
+        ttk.Button(p,text="List LibreHardwareMonitor adapters",command=self.sensor_inventory).pack(anchor="w",pady=5)
+        for label,var in (("Sensor hardware identifier",self.sensor_id),("Expected GPU name (exact)",self.sensor_name)):
+            row=ttk.Frame(p);row.pack(fill="x",pady=5);ttk.Label(row,text=label,width=30).pack(side="left");ttk.Entry(row,textvariable=var).pack(side="left",fill="x",expand=True)
+        ttk.Label(p,textvariable=self.sensor_status,wraplength=850).pack(anchor="w",pady=8)
+        self.sensor_values={k:tk.StringVar(value="Unavailable") for k in ("edge_c","hotspot_c","core_mhz","memory_mhz","load_pct","power_w")}
+        for k,v in self.sensor_values.items():
+            row=ttk.Frame(p);row.pack(fill="x",pady=4);ttk.Label(row,text=k,width=22).pack(side="left");ttk.Label(row,textvariable=v).pack(side="left")
         p=pages["Training"];self.title(p,"Native Sinclair training","Select separate tokenized corpora. Stop safely saves a checkpoint at an optimizer step boundary.")
         for key,label in (("train","Training tokens (.u32)"),("val","Validation tokens (.u32)"),("output","New checkpoint (.bin)"),("resume","Resume checkpoint (optional)"),("initial","Imported raw FP32 weights (optional)")):
             self.path_row(p,key,label,save=key=="output")
@@ -99,8 +110,8 @@ class App:
         self.field_grid(p,("build","device","context","width","heads","layers","vocab"),2)
         ttk.Button(p,text="Choose build directory…",command=self.choose_build).pack(anchor="w",pady=5)
         ttk.Button(p,text="Save settings",command=self.save).pack(anchor="w",pady=5)
-        ttk.Label(p,text="RX 9070 XT work is frozen. Temperature, power, clocks and total VRAM: unavailable without a matched telemetry provider.",foreground=MUTED,wraplength=850).pack(anchor="w",pady=12)
-        root.protocol("WM_DELETE_WINDOW",self.close);root.after(100,self.poll)
+        ttk.Label(p,text="RX 9070 XT work is frozen. Physical sensors require an explicitly matched LibreHardwareMonitor provider. Driver heap budgets are available via Hardware inventory.",foreground=MUTED,wraplength=850).pack(anchor="w",pady=12)
+        root.protocol("WM_DELETE_WINDOW",self.close);root.after(100,self.poll);root.after(2000,self.telemetry)
     def title(self,p,title,description):
         ttk.Label(p,text=title,style="Heading.TLabel").pack(anchor="w",pady=(0,5));ttk.Label(p,text=description,foreground=MUTED,wraplength=950).pack(anchor="w",pady=(0,13))
     def field_grid(self,p,keys,cols):
@@ -121,7 +132,7 @@ class App:
         return Settings(**vals,pooled=self.pool.get(),optimized=self.opt.get(),recompute=self.recompute.get(),autotune=self.autotune.get(),mixed=self.mixed.get()).validate()
     def save(self):
         try:
-            payload={"engine":asdict(self.cfg()),"paths":{k:v.get() for k,v in self.paths.items()}}
+            payload={"engine":asdict(self.cfg()),"paths":{**{k:v.get() for k,v in self.paths.items()},"sensor_id":self.sensor_id.get(),"sensor_name":self.sensor_name.get()}}
             tmp=HOME/"settings.tmp";tmp.write_text(json.dumps(payload,indent=2),encoding="utf-8");tmp.replace(HOME/"settings.json");self.status.set("Settings saved")
         except Exception as exc:messagebox.showerror("Settings",str(exc))
     def choose_build(self):
@@ -170,6 +181,43 @@ class App:
         else:messagebox.showinfo("Stop","Safe stop is available only during native corpus training.")
     def benchmark(self):
         self.launch(lambda b:benchmark_command(self.cfg(),self.prec.get(),tuple(map(int,self.shape.get().split())),self.choice.get(),5,int(self.bbatch.get())),"Benchmark")
+    def inventory(self):
+        self.launch(lambda b:[exe(self.cfg(),"biocompute_info")],"Vulkan inventory")
+    def sensor_inventory(self):
+        if self.sensor_busy:return
+        self.sensor_busy=True
+        def work():
+            try:
+                import pythoncom
+                pythoncom.CoInitialize()
+                try:self.events.put(("log",json.dumps(inventory(connect()),indent=2)+"\n"))
+                finally:pythoncom.CoUninitialize()
+                self.events.put(("sensor_done",("Adapter inventory in Diagnostics",{})))
+            except Exception as exc:self.events.put(("sensor_done",("Sensor unavailable: "+str(exc),{})))
+        threading.Thread(target=work,daemon=True).start()
+    def telemetry(self):
+        self.root.after(2000,self.telemetry)
+        ident=self.sensor_id.get().strip();name=self.sensor_name.get().strip()
+        if not ident or not name:
+            self.sensor_status.set("No sensor adapter selected")
+            for v in self.sensor_values.values():v.set("Unavailable")
+            return
+        if self.sensor_busy:return
+        self.sensor_busy=True
+        def work():
+            try:
+                import pythoncom
+                pythoncom.CoInitialize()
+                try:
+                    wmi=connect()
+                    matches=[x for x in inventory(wmi) if x["id"]==ident and x["name"].casefold()==name.casefold()]
+                    if len(matches)!=1:raise ValueError("Sensor adapter identifier/name mismatch")
+                    rows=[{"id":str(x.Identifier),"name":str(x.Name),"type":str(x.SensorType),"value":finite_value(x.Value)} for x in wmi.ExecQuery("SELECT * FROM Sensor") if str(x.Parent)==ident]
+                    data=pick_sensors(rows)
+                    self.events.put(("sensor_done",(name+" • live provider readings",data)))
+                finally:pythoncom.CoUninitialize()
+            except Exception as exc:self.events.put(("sensor_done",("Sensor unavailable: "+str(exc),{})))
+        threading.Thread(target=work,daemon=True).start()
     def smoke(self):
         def make(b):
             s=self.cfg();return [exe(s,"biocompute_apex_v2"),"2","4","8","2","2","16","3",str(Path(s.build).resolve()),str(s.device),"0",".001"]
@@ -207,6 +255,10 @@ class App:
                         if k=="loss":
                             try:self.points.append(float(v));self.draw()
                             except ValueError:pass
+                elif kind=="sensor_done":
+                    self.sensor_busy=False;label,data=value;self.sensor_status.set(label)
+                    for k,var in self.sensor_values.items():
+                        row=data.get(k,{});v=row.get("value");var.set(f"{v:.2f} ({row.get('name','')})" if v is not None else "Unavailable")
                 else:
                     self.status.set("Completed" if value==0 else f"Failed / skipped (exit {value})")
                     if value==0 and self.finished:
