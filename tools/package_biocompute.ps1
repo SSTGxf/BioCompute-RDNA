@@ -10,7 +10,7 @@ try {
     $native = Join-Path $Build "Release"
     if (-not (Test-Path $native)) { $native = $Build }
     New-Item -ItemType Directory -Force $Output | Out-Null
-    foreach ($name in @("biocompute_apex_v2","biocompute_apex","biocompute_info")) {
+    foreach ($name in @("biocompute_apex_v2","biocompute_apex","biocompute_info","biocompute_tune","biocompute_apex_matrix","biocompute_apex_matrix_low")) {
         Copy-Item (Join-Path $native "$name.exe") $Output -Force
     }
     Copy-Item (Join-Path $Build "*.spv") $Output -Force

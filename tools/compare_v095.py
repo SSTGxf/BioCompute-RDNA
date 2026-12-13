@@ -35,6 +35,7 @@ def main():
     p.add_argument("--validation-delta",type=float,default=.05)
     p.add_argument("--initial",default="")
     p.add_argument("--repeats",type=int,default=1)
+    p.add_argument("--matrix-experiment",action="store_true",help="Compare packed FP32 accumulation with experimental cooperative matrices; not a matched arithmetic benchmark")
     a=p.parse_args()
     if not 1<=a.repeats<=10 or not 1<=a.steps<=100000 or not math.isfinite(a.validation_delta) or a.validation_delta<0:
         p.error("Invalid repeat, step or validation tolerance")
@@ -42,6 +43,7 @@ def main():
     cfg.steps=a.steps
     cfg.profile_gpu=False
     cfg.validate()
+    if cfg.matrix!=a.matrix_experiment or (a.matrix_experiment and a.control_build):p.error("Matrix experiment requires matrix settings, explicit flag and same-build control")
     out=a.out.resolve();out.mkdir(parents=True,exist_ok=False)
     evidence={"settings":asdict(cfg),"train_sha256":sha(a.train),"val_sha256":sha(a.val),
               "initial_sha256":sha(a.initial) if a.initial else None,"runs":[]}
@@ -52,7 +54,7 @@ def main():
         s.fused_qkv=cfg.fused_qkv and fast
         s.rdna4=cfg.rdna4 and fast
         s.matrix=cfg.matrix and fast
-        if cfg.matrix:raise ValueError("Use matched FP32 or packed FP32 arithmetic for this comparison; matrix arithmetic is a separate experiment")
+        if cfg.matrix and not a.matrix_experiment:raise ValueError("Matrix arithmetic requires explicit experiment flag")
         # Native half is compared only against the same candidate runtime with identical arithmetic.
         if old and s.native_half:raise ValueError("v0.9.4.1 has no native-half training path")
         # Cache warmth and profiling must not differ across the A/B test.
@@ -77,7 +79,7 @@ def main():
                       checkpoint_bytes=checkpoint.stat().st_size,checkpoint_sha256=sha(checkpoint),
                       training_wall_s=field(log,"training_wall_seconds",True),
                       runtime_reported_wall_s=field(log,"training_wall_seconds_including_validation",True),
-                      precision_fallback="precision_fallback=fp32" in log,native_half_active=field(log,"native_half_active",True))
+                      precision_fallback="precision_fallback=fp32" in log,native_half_active=field(log,"native_half_active",True),matrix_active=field(log,"matrix_active",True),matrix_calls=field(log,"matrix_calls",True),matrix_shape_fallbacks=field(log,"matrix_shape_fallbacks",True))
         for key in ("profile_batch_s","profile_forward_s","profile_backward_s","profile_optimizer_s","profile_checkpoint_s","profile_sync_submissions"):
             record[key]=field(log,key,True)
         save();return record
@@ -91,7 +93,10 @@ def main():
                       "validation_delta":c["validation_loss"]-b["validation_loss"],
                       "precision_matched":not(b["precision_fallback"] or c["precision_fallback"]) and (not cfg.native_half or b["native_half_active"]==c["native_half_active"]==1)})
     evidence["pairs"]=pairs
+    evidence["arithmetic_matched"]=not a.matrix_experiment
     evidence["validation_gate"]=all(abs(x["validation_delta"])<=a.validation_delta and x["precision_matched"] for x in pairs)
+    if a.matrix_experiment:
+        evidence["validation_gate"] &= all(r["matrix_active"]==1 and (r["matrix_calls"] or 0)>0 for r in evidence["runs"] if r["fast_path"])
     evidence["note"]="Process wall time includes setup, checkpointing and final validation. Old runtime's internal timer excludes final validation/checkpoint. Results are not independently verified hardware evidence."
     save();print(json.dumps(pairs,indent=2))
     print("Evidence:",report)

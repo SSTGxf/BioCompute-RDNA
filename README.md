@@ -4,7 +4,7 @@
 
 Independent Vulkan compute and language-model training research, focused on the AMD Radeon RX 5700 XT (Navi 10 / RDNA 1). BioCompute combines a native transformer training runtime, a Windows desktop control center and reproducible GPU compute benchmarks. Its first model target is Sinclair from BioLLM.
 
-**Branch status: v0.9.5.1 RX 9070 XT candidate, not released.** See [RDNA4 support](docs/BIOCOMPUTE-V0951-RDNA4.md). The optimized path is opt-in (`fast_path=1`); see [v0.9.5 engineering notes](docs/BIOCOMPUTE-V095-DEV.md) for current implementation and remaining gates. The historical v0.9.4.1 baseline is retained below. **Baseline release status: developer preview.** Small-model numerical validation and integration tests have passed on software Vulkan; v0.9.4 also has collaborator-reported physical RX 5700 XT regression and GEMM results. Full Sinclair training and v0.9.4.1 physical validation remain outstanding. RX 9070 XT development is frozen; existing experimental RDNA 4 compatibility code is retained.
+**Branch status: v0.9.5.1 RX 9070 XT candidate, not released.** See [RDNA4 support](docs/BIOCOMPUTE-V0951-RDNA4.md). The optimized path is opt-in (`fast_path=1`); see [v0.9.5 engineering notes](docs/BIOCOMPUTE-V095-DEV.md) for current implementation and remaining gates. The historical v0.9.4.1 baseline is retained below. **Baseline release status: developer preview.** Small-model numerical validation and integration tests have passed on software Vulkan; v0.9.4 also has collaborator-reported physical RX 5700 XT regression and GEMM results. Full Sinclair training and v0.9.4.1 physical validation remain outstanding. RX 9070 XT development has resumed on this candidate; physical validation is pending.
 
 [Download Windows Control Center](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715169/artifacts/16670969199) · [Installation guide](docs/BIOCOMPUTE-V0941.md) · [Apex Tech V2](docs/APEX-TECH-V2.md) · [Validated CI run](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715147)
 
@@ -52,7 +52,7 @@ For single-configuration Linux builds use the executables directly under `build/
 | Control Center | **V1** — Windows UI packaged in CI |
 | Native Runtime API | **V1** — Python process/CLI interface |
 | Radeon RX 5700 XT | Primary physical research target |
-| Radeon RX 9070 XT | Development on hold; experimental code retained |
+| Radeon RX 9070 XT | Experimental candidate profile; physical validation pending |
 | BioCompute v1.0 | Not released |
 
 | Area | Implemented in current source |
