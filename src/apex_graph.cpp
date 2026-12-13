@@ -6,7 +6,7 @@ int main(int argc,char** argv){try{
     req(m&&n&&reps>=3,"Invalid graph shape or repeat count");
     size_t count=size_t(m)*n,weights=size_t(n)*n;
     Engine e;e.init(device,argv[3],4*std::max(count,weights),true);
-    e.setDescriptorReuse(true);
+    e.setDescriptorReuse(true);e.setArena(true);
     std::mt19937 rng(42);auto x=randomVec(count,rng),w=randomVec(weights,rng),v=randomVec(weights,rng),bias=randomVec(n,rng);
     // Small deterministic inputs prevent saturated softmax and unstable references.
     for(auto* a:{&w,&v})for(auto& z:*a)z/=std::sqrt(float(n));
