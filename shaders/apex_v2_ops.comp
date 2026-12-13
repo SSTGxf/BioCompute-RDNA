@@ -8,7 +8,7 @@ layout(push_constant) uniform Params{uint m,n,k,flags;}p;
 shared float sh[64];
 shared uint matches[1024];
 shared uint matchCount;
-uint lane=gl_LocalInvocationID.x;
+#define lane gl_LocalInvocationID.x
 float sum64(float v){
  sh[lane]=v;barrier();for(uint i=32u;i>0u;i>>=1u){if(lane<i)sh[lane]+=sh[lane+i];barrier();}
  float r=sh[0];barrier();return r;
@@ -68,6 +68,14 @@ void main(){
  }else if(p.flags==10u){ // block norm squared, p.m elements
   float v=0;for(uint i=g*64u+lane;i<p.m;i+=gl_NumWorkGroups.x*64u)v+=a[i]*a[i];
   v=sum64(v);if(lane==0u)c[g]=v;
+ }else if(p.flags==12u){ // one norm contribution per parameter, output index k
+  float v=0;for(uint i=lane;i<p.m;i+=64u)v+=a[i]*a[i];
+  v=sum64(v);if(lane==0u)c[p.k]=v;
+ }else if(p.flags==13u){ // global clip coefficient, nonfinite norm -> NaN (fail closed)
+  float v=0;for(uint i=lane;i<p.m;i+=64u)v+=a[i];
+  v=sum64(v);if(lane==0u)c[0]=isnan(v)||isinf(v)?uintBitsToFloat(0x7fc00000u):min(1.0,uintBitsToFloat(p.n)/(sqrt(v)+1e-6));
+ }else if(p.flags==14u){
+  for(uint i=g*64u+lane;i<p.m;i+=gl_NumWorkGroups.x*64u)c[i]=a[i]*b[0];
  }else if(p.flags==11u){ // gradient scale
   float scale=uintBitsToFloat(p.n);
   for(uint i=g*64u+lane;i<p.m;i+=gl_NumWorkGroups.x*64u)c[i]=a[i]*scale;
