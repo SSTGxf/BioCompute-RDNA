@@ -1,0 +1,34 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,set=0,binding=0) readonly buffer A{uint a[];};
+layout(std430,set=0,binding=1) readonly buffer B{uint b[];};
+layout(std430,set=0,binding=2) writeonly buffer C{float c[];};
+layout(std430,set=0,binding=3) readonly buffer D{float d[];};
+layout(push_constant) uniform Params{uint m,n,k,flags;}p;
+// flags bit 0: A stored KxM; bit 1: B stored NxK; bit 2: bias.
+float readA(uint i){return unpackHalf2x16(a[i/2u])[i%2u];}
+float readB(uint i){return unpackHalf2x16(b[i/2u])[i%2u];}
+shared float sa[32][17],sb[16][33];
+void main(){
+ uint x=gl_LocalInvocationID.x,y=gl_LocalInvocationID.y,lane=y*8u+x;
+ uint r0=gl_WorkGroupID.y*32u,c0=gl_WorkGroupID.x*32u;
+ vec4 acc[4];for(uint i=0;i<4u;i++)acc[i]=vec4(0);
+ for(uint t=0;t<p.k;t+=16u){
+  for(uint i=lane;i<512u;i+=64u){
+   uint r=i/16u,q=i%16u,ar=r0+r,ak=t+q;
+   sa[r][q]=(ar<p.m&&ak<p.k)?readA((p.flags&1u)!=0u?ak*p.m+ar:ar*p.k+ak):0.0;
+   uint z=i/32u,col=i%32u,bk=t+z,bc=c0+col;
+   sb[z][col]=(bk<p.k&&bc<p.n)?readB((p.flags&2u)!=0u?bc*p.k+bk:bk*p.n+bc):0.0;
+  }
+  barrier();
+  for(uint j=0;j<16u;j++){
+   vec4 bv=vec4(sb[j][x],sb[j][x+8u],sb[j][x+16u],sb[j][x+24u]);
+   for(uint i=0;i<4u;i++)acc[i]=fma(vec4(sa[y+i*8u][j]),bv,acc[i]);
+  }
+  barrier();
+ }
+ for(uint i=0;i<4u;i++)for(uint j=0;j<4u;j++){
+  uint r=r0+y+i*8u,col=c0+x+j*8u;
+  if(r<p.m&&col<p.n)c[r*p.n+col]=acc[i][j]+((p.flags&4u)!=0u?d[col]:0.0);
+ }
+}
