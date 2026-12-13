@@ -1,0 +1,106 @@
+#version 450
+#ifndef DEPTH
+#define DEPTH 16
+#endif
+#ifndef WG_Y
+#define WG_Y 8
+#endif
+#ifndef SWIZZLE
+#define SWIZZLE 0
+#endif
+#ifndef PREC
+#define PREC 0
+#endif
+#if PREC == 2
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#endif
+// 32x32 output tile. Each lane owns adjacent four columns.
+layout(local_size_x=8,local_size_y=WG_Y) in;
+#if PREC == 0
+layout(std430,set=0,binding=0) readonly buffer A { vec4 a[]; };
+layout(std430,set=0,binding=1) readonly buffer B { vec4 b[]; };
+#define VEC_WIDTH 4
+#else
+layout(std430,set=0,binding=0) readonly buffer A { uvec4 a[]; };
+layout(std430,set=0,binding=1) readonly buffer B { uvec4 b[]; };
+#define VEC_WIDTH 8
+#endif
+layout(std430,set=0,binding=2) writeonly buffer C { vec4 c[]; };
+layout(std430,set=0,binding=3) readonly buffer Bias { float bias[]; };
+layout(push_constant) uniform Params { uint m,n,k,flags; } p;
+#define ROWS (32/WG_Y)
+#define LANES (8*WG_Y)
+shared float sa[2][32][DEPTH+1];
+shared float sb[2][DEPTH][33];
+uint ai(uint r,uint q){
+#if SWIZZLE
+    return q^(r&uint(DEPTH-1));
+#else
+    return q;
+#endif
+}
+uint bi(uint r,uint q){
+#if SWIZZLE
+    return q^((r&7u)*4u);
+#else
+    return q;
+#endif
+}
+void loadTile(uint lane,uint r0,uint c0,uint t,uint slot){
+        for(uint i=lane;i<32u*uint(DEPTH/VEC_WIDTH);i+=uint(LANES)){
+            uint r=i/uint(DEPTH/VEC_WIDTH),q=(i%uint(DEPTH/VEC_WIDTH))*uint(VEC_WIDTH);
+#if PREC == 0
+            vec4 v=(r0+r<p.m&&t+q<p.k)?a[((r0+r)*p.k+t+q)/4u]:vec4(0);
+            for(uint z=0u;z<4u;++z)sa[slot][r][ai(r,q+z)]=v[z];
+#else
+            uvec4 v=(r0+r<p.m&&t+q<p.k)?a[((r0+r)*p.k+t+q)/8u]:uvec4(0);
+            for(uint z=0u;z<4u;++z){vec2 h=unpackHalf2x16(v[z]);sa[slot][r][ai(r,q+2u*z)]=h.x;sa[slot][r][ai(r,q+2u*z+1u)]=h.y;}
+#endif
+        }
+        for(uint i=lane;i<uint(DEPTH)*uint(32/VEC_WIDTH);i+=uint(LANES)){
+            uint r=i/uint(32/VEC_WIDTH),q=(i%uint(32/VEC_WIDTH))*uint(VEC_WIDTH);
+#if PREC == 0
+            vec4 v=(t+r<p.k&&c0+q<p.n)?b[((t+r)*p.n+c0+q)/4u]:vec4(0);
+            for(uint z=0u;z<4u;++z)sb[slot][r][bi(r,q+z)]=v[z];
+#else
+            uvec4 v=(t+r<p.k&&c0+q<p.n)?b[((t+r)*p.n+c0+q)/8u]:uvec4(0);
+            for(uint z=0u;z<4u;++z){vec2 h=unpackHalf2x16(v[z]);sb[slot][r][bi(r,q+2u*z)]=h.x;sb[slot][r][bi(r,q+2u*z+1u)]=h.y;}
+#endif
+        }
+}
+void main(){
+    uint lx=gl_LocalInvocationID.x,ly=gl_LocalInvocationID.y,lane=ly*8u+lx;
+    uint r0=gl_WorkGroupID.y*32u,c0=gl_WorkGroupID.x*32u;
+    vec4 acc[ROWS];for(uint i=0u;i<uint(ROWS);++i)acc[i]=vec4(0);
+    uint slot=0u;
+    loadTile(lane,r0,c0,0u,slot);
+    barrier();
+    for(uint t=0u;t<p.k;t+=uint(DEPTH)){
+        // Distinct bank: no lane overwrites data consumed in this iteration.
+        if(t+uint(DEPTH)<p.k)loadTile(lane,r0,c0,t+uint(DEPTH),slot^1u);
+        for(uint j=0u;j<uint(DEPTH);++j){
+            uint col=lx*4u;
+            vec4 bv=vec4(sb[slot][j][bi(j,col)],sb[slot][j][bi(j,col+1u)],sb[slot][j][bi(j,col+2u)],sb[slot][j][bi(j,col+3u)]);
+            for(uint i=0u;i<uint(ROWS);++i){
+                uint r=ly+i*uint(WG_Y);float av=sa[slot][r][ai(r,j)];
+#if PREC == 2
+                acc[i]+=vec4(f16vec4(av)*f16vec4(bv));
+#else
+                acc[i]=fma(vec4(av),bv,acc[i]);
+#endif
+            }
+        }
+        barrier();
+        slot^=1u;
+    }
+    uint col=c0+lx*4u;
+    for(uint i=0u;i<uint(ROWS);++i){
+        uint r=r0+ly+i*uint(WG_Y);
+        if(r<p.m&&col<p.n){
+            vec4 v=acc[i];
+            if((p.flags&2u)!=0u)v+=vec4(bias[col],bias[col+1u],bias[col+2u],bias[col+3u]);
+            if((p.flags&4u)!=0u)v=max(v,vec4(0));
+            c[(r*p.n+col)/4u]=v;
+        }
+    }
+}
