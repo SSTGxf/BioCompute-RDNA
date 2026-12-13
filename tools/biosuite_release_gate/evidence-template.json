@@ -1,0 +1,113 @@
+{
+  "version": "1.0.0",
+  "base_revisions": {
+    "BioLLM": "78f84bfadc3af9e26947d7e6e7a818b20a037d73",
+    "BioCompute-RDNA": "35a8d29293aef12b64d350806f72af17522e351d"
+  },
+  "local_source_preserved": false,
+  "model": {
+    "parameters": 54419200,
+    "layers": 10,
+    "heads": 10,
+    "width": 640,
+    "vocabulary": 8000,
+    "context": 128,
+    "batch": 8
+  },
+  "source_snapshot": {},
+  "executables": {
+    "BioSuite.exe": {},
+    "BioLLM.exe": {},
+    "BioCompute-Control-Center.exe": {},
+    "biocompute_apex_v2.exe": {}
+  },
+  "stages": {
+    "v0.9.6_stock_regression": {
+      "passed": false,
+      "evidence": {}
+    },
+    "v0.9.7_backward_attention": {
+      "passed": false,
+      "evidence": {}
+    },
+    "v0.9.8_submission_checkpoint": {
+      "passed": false,
+      "evidence": {}
+    },
+    "v0.9.9_precision_inference_endurance": {
+      "passed": false,
+      "evidence": {}
+    },
+    "sinclair_training_resume_inference": {
+      "passed": false,
+      "evidence": {}
+    },
+    "sinclair_evaluation": {
+      "passed": false,
+      "evidence": {}
+    },
+    "yamanaka_studio_truthful_status": {
+      "passed": false,
+      "evidence": {}
+    },
+    "windows_packaged_ui": {
+      "passed": false,
+      "evidence": {}
+    },
+    "clean_install": {
+      "passed": false,
+      "evidence": {}
+    },
+    "update_rollback": {
+      "passed": false,
+      "evidence": {}
+    },
+    "security_review": {
+      "passed": false,
+      "evidence": {}
+    },
+    "license_review": {
+      "passed": false,
+      "evidence": {}
+    }
+  },
+  "stock_runs": {
+    "100": {
+      "steps": 100,
+      "tokens": 102400,
+      "stock_attested": false,
+      "gpu_profile": "rdna1_rx5700xt",
+      "rdna4": false,
+      "precision": "fp32",
+      "matched_control": false,
+      "same_corpus_schedule_seed_checkpoint_interval": false,
+      "thermal_review_passed": false,
+      "resume_passed": false,
+      "unexpected_fallback": null,
+      "validation_loss_delta": null,
+      "training_seconds": null,
+      "end_to_end_seconds": null,
+      "candidate_log": {},
+      "control_log": {}
+    },
+    "1000": {
+      "steps": 1000,
+      "tokens": 1024000,
+      "stock_attested": false,
+      "gpu_profile": "rdna1_rx5700xt",
+      "rdna4": false,
+      "precision": "fp32",
+      "matched_control": false,
+      "same_corpus_schedule_seed_checkpoint_interval": false,
+      "thermal_review_passed": false,
+      "resume_passed": false,
+      "unexpected_fallback": null,
+      "validation_loss_delta": null,
+      "training_seconds": null,
+      "end_to_end_seconds": null,
+      "candidate_log": {},
+      "control_log": {}
+    }
+  },
+  "reviewer_approved": false
+}

@@ -1,0 +1,1 @@
+Local synthetic gate tests: 9/9 passed. This is not an application or GPU regression test. V1 release remains blocked.
