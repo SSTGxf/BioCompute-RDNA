@@ -48,7 +48,7 @@ public:
         for(auto& block:arenas)if(block.memory)vkFreeMemory(dev,block.memory,nullptr);
         vkDestroyDevice(dev,nullptr);}if(instance)vkDestroyInstance(instance,nullptr);}
     void init(U idx,const std::filesystem::path& dir,VkDeviceSize staging,bool tuned=false,U requestedSubgroup=0,bool enableMatrix=false,U requestedFormat=0,U requestedDepth=16){
-        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.3";
+        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.3.1";
         U loader=VK_API_VERSION_1_0;
         auto enumerateVersion=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(vkGetInstanceProcAddr(VK_NULL_HANDLE,"vkEnumerateInstanceVersion"));
         if(enumerateVersion)ck(enumerateVersion(&loader),"instance version");
@@ -175,7 +175,7 @@ public:
             }
 #endif
             di.enabledExtensionCount=U(enabled.size());di.ppEnabledExtensionNames=enabled.data();
-            matrixEnabled=true;matrixFormat=requestedFormat;matrixDepth=requestedDepth;std::cout<<"matrix_execution_opt_in=1\\n";
+            matrixEnabled=true;matrixFormat=requestedFormat;matrixDepth=requestedDepth;std::cout<<"matrix_execution_opt_in=1\n";
         }
 #else
         req(!enableMatrix,"Matrix path unavailable: Vulkan headers");
