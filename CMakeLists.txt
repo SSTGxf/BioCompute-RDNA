@@ -357,6 +357,8 @@ endif()
 if(Python3_Interpreter_FOUND)
   add_test(NAME native_integration COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_integration.py" "$<TARGET_FILE:biocompute_apex_v2>" "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(native_integration PROPERTIES TIMEOUT 240)
+  add_test(NAME apex_v095_fast_path COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_apex_v095.py" "$<TARGET_FILE:biocompute_apex_v2>" "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(apex_v095_fast_path PROPERTIES TIMEOUT 240)
 endif()
 
 add_executable(biocompute_info src/device_info.cpp)

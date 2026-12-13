@@ -1,0 +1,57 @@
+"""Compare opt-in v0.9.5 against the legacy runtime and verify checkpoint resume."""
+import math
+import pathlib
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+def field(log, name):
+    match = re.search(r"\b"+name+r"=([^\s]+)", log)
+    assert match, name
+    return float(match.group(1))
+
+def compare(a,b):
+    x,y=a.read_bytes(),b.read_bytes()
+    assert x[:56]==y[:56] and len(x)==len(y)
+    for (u,),(v,) in zip(struct.iter_unpack("<f",x[56:]),struct.iter_unpack("<f",y[56:])):
+        assert math.isfinite(u) and math.isfinite(v) and abs(u-v)<=2e-5+2e-4*abs(v),(u,v)
+
+def main():
+    exe,shaders=map(lambda p:pathlib.Path(p).resolve(),sys.argv[1:3])
+    with tempfile.TemporaryDirectory() as tmp:
+        root=pathlib.Path(tmp)
+        train,val=root/"train.u32",root/"val.u32"
+        train.write_bytes(struct.pack("<128I",*(i%64 for i in range(128))))
+        val.write_bytes(struct.pack("<64I",*((i*7)%64 for i in range(64))))
+        def run(name,fast,steps=3,resume=None,drop=".1",extra=""):
+            out=root/(name+".bin");opt=root/(name+".txt")
+            opt.write_text(f"fast_path={int(fast)}\ninterval=1\nclip=0.01\n"+extra)
+            cmd=[str(exe),"2","4","32","4","5","64",str(steps),str(shaders),"0",drop,".001",
+                 "--corpus",str(train),str(val),str(out)]
+            if resume:cmd.append(str(resume))
+            p=subprocess.run(cmd+["--options",str(opt)],capture_output=True,text=True,timeout=120)
+            print(p.stdout,p.stderr,flush=True)
+            assert p.returncode==0 and "PASS" in p.stdout
+            assert field(p.stdout,"training_tokens") == (steps-(1 if resume else 0))*8
+            assert field(p.stdout,"training_wall_seconds_including_validation")>=field(p.stdout,"training_wall_seconds")
+            return out,p.stdout
+        legacy,base=run("legacy",False)
+        fast,log=run("fast",True)
+        compare(legacy,fast)
+        assert abs(field(base,"validation_loss")-field(log,"validation_loss"))<1e-4
+        assert field(log,"profile_sync_submissions")<field(base,"profile_sync_submissions")
+        first,_=run("first",False,steps=1)
+        resumed,_=run("resumed",True,resume=first)
+        compare(fast,resumed)
+        legacy0,_=run("legacy0",False,drop="0")
+        fast0,_=run("fast0",True,drop="0")
+        compare(legacy0,fast0)
+        # The opt-in path must also work when recomputation disables grouped submission.
+        rec,rec_log=run("rec",True,extra="recompute=1\n")
+        compare(fast,rec)
+        assert field(rec_log,"grouped_layers")==0
+    print("Apex v0.9.5 fast path PASS")
+
+if __name__=="__main__":main()

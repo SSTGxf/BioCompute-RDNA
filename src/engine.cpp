@@ -31,6 +31,7 @@ class Engine{
     VkFence fence{};VkQueryPool query{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
     VkDescriptorPool dp{};std::array<VkPipeline,137> pipes{};std::vector<Buf> bufs;
     VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false;bool matrixEnabled=false;U matrixFormat=0,matrixDepth=16;bool useArena=false;std::vector<ArenaBlock> arenas;std::array<AsyncSlot,2> asyncSlots{};U asyncIndex{};
+    uint64_t syncSubmissions=0; double syncWallMs=0;
     U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{},allocationLimit=std::numeric_limits<VkDeviceSize>::max();std::filesystem::path cachePath;
 public:
     Engine()=default;Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
@@ -340,6 +341,8 @@ public:
     void setAllocationLimit(uint64_t bytes){req(bytes>=allocated,"Allocation budget below committed bytes");allocationLimit=bytes;}
     U v2Groups(uint64_t count,U group=64)const{return U(std::min<uint64_t>({(count+group-1)/group,4096,prop.limits.maxComputeWorkGroupCount[0]}));}
     void setDescriptorReuse(bool on){reuseDescriptors=on;}
+    uint64_t submissionCount()const{return syncSubmissions;}
+    double submissionWallMs()const{return syncWallMs;}
     size_t alloc(VkDeviceSize size,bool host=false){
         req(size>0&&size%4==0&&(host||size<=prop.limits.maxStorageBufferRange),"Invalid buffer size");
         bufs.emplace_back();auto& b=bufs.back();b.size=size;
@@ -403,6 +406,7 @@ public:
         VkSubmitInfo s{VK_STRUCTURE_TYPE_SUBMIT_INFO};s.commandBufferCount=1;s.pCommandBuffers=&cmd;
         auto start=std::chrono::steady_clock::now();ck(vkQueueSubmit(queue,1,&s,fence),"submit");ck(vkWaitForFences(dev,1,&fence,VK_TRUE,UINT64_MAX),"wait");
         double wall=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count(),gpu=-1;
+        ++syncSubmissions;syncWallMs+=wall;
         if(timed&&query){uint64_t ts[2]{};ck(vkGetQueryPoolResults(dev,query,0,2,sizeof(ts),ts,8,VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT),"query result");
             uint64_t d=ts[1]-ts[0];if(bits<64)d&=(uint64_t(1)<<bits)-1;gpu=double(d)*prop.limits.timestampPeriod/1e6;}
         return {wall,gpu};
