@@ -1,0 +1,53 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+#include "bc_common.glsl"
+// Strided broadcasting binary op. Output may alias input a (in-place axpy).
+layout(local_size_x = 256) in;
+layout(std430, set = 0, binding = 0) readonly buffer A { float xa[]; };
+layout(std430, set = 0, binding = 1) readonly buffer B { float xb[]; };
+layout(std430, set = 0, binding = 2) buffer O { float yo[]; };
+layout(push_constant) uniform P {
+    uint rank_op, n;
+    uint shape[6]; uint sa[6]; uint sb[6]; uint so[6];
+    uint offa, offb, offo; float a, b;
+} p;
+void main() {
+    uint i = bc_linear_index(256u);
+    if (i >= p.n) return;
+    uint rank = p.rank_op & 0xffu, op = p.rank_op >> 8;
+    uint rem = i, ia = p.offa, ib = p.offb, io = p.offo;
+    for (int d = int(rank) - 1; d >= 0; --d) {
+        uint s = p.shape[d];
+        uint idx = rem % s; rem /= s;
+        ia += idx * p.sa[d]; ib += idx * p.sb[d]; io += idx * p.so[d];
+    }
+    float x = xa[ia], y = xb[ib], r = 0.0;
+    switch (op) {
+        case 0u: r = x + y; break;
+        case 1u: r = x - y; break;
+        case 2u: r = x * y; break;
+        case 3u: r = x / y; break;
+        case 4u: r = max(x, y); break;
+        case 5u: r = min(x, y); break;
+        case 10u: r = y > 0.0 ? x : 0.0; break;
+        case 11u: {
+            float cdf = 0.5 * (1.0 + bc_erf(y * BC_INV_SQRT2));
+            float pdf = BC_INV_SQRT2PI * exp(-0.5 * y * y);
+            r = x * (cdf + y * pdf); break;
+        }
+        case 12u: {
+            float t = bc_tanh(BC_SQRT2_OVER_PI * (y + 0.044715 * y * y * y));
+            float dd = BC_SQRT2_OVER_PI * (1.0 + 3.0 * 0.044715 * y * y);
+            r = x * (0.5 * (1.0 + t) + 0.5 * y * (1.0 - t * t) * dd); break;
+        }
+        case 13u: { float s = bc_sigmoid(y); r = x * s * (1.0 + y * (1.0 - s)); break; }
+        case 14u: r = y > 0.0 ? x : (y < 0.0 ? -x : 0.0); break;
+        case 15u: r = (y >= p.a && y <= p.b) ? x : 0.0; break;
+        case 16u: r = x * (1.0 - y * y); break;
+        case 17u: r = x * y * (1.0 - y); break;
+        case 18u: r = x >= y ? 1.0 : 0.0; break;
+        case 19u: r = x < y ? 1.0 : 0.0; break;
+        case 20u: r = x + p.a * y; break;  // axpy for add_
+    }
+    yo[io] = r;
+}

@@ -1,0 +1,43 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+#include "bc_common.glsl"
+// Row reductions over [rows, cols]: one workgroup per (row, chunk).
+// mode 0 sum, 1 max, 2 non-finite count, 3 argmax (int32 output).
+layout(local_size_x = 256) in;
+layout(std430, set = 0, binding = 0) readonly buffer X { float x[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Y { uint y[]; };
+layout(push_constant) uniform P { uint rows, cols, mode, chunks, chunk_cols; } p;
+shared float sv[256];
+shared uint si[256];
+void main() {
+    uint g = bc_group_index();
+    if (g >= p.rows * p.chunks) return;
+    uint row = g / p.chunks, chunk = g % p.chunks;
+    uint begin = chunk * p.chunk_cols, end = min(p.cols, begin + p.chunk_cols);
+    uint t = gl_LocalInvocationID.x;
+    float acc = p.mode == 1u || p.mode == 3u ? uintBitsToFloat(0xff800000u) : 0.0;
+    uint best = 0xffffffffu;
+    for (uint c = begin + t; c < end; c += 256u) {
+        float v = x[row * p.cols + c];
+        if (p.mode == 0u) acc += v;
+        else if (p.mode == 1u) acc = max(acc, v);
+        else if (p.mode == 2u) acc += (isnan(v) || isinf(v)) ? 1.0 : 0.0;
+        else if (v > acc || best == 0xffffffffu) { acc = v; best = c; }
+    }
+    sv[t] = acc; si[t] = best;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1) {
+        if (t < s) {
+            if (p.mode == 0u || p.mode == 2u) sv[t] += sv[t + s];
+            else if (p.mode == 1u) sv[t] = max(sv[t], sv[t + s]);
+            else {
+                uint j = si[t + s];
+                if (j != 0xffffffffu && (si[t] == 0xffffffffu || sv[t + s] > sv[t] || (sv[t + s] == sv[t] && j < si[t]))) {
+                    sv[t] = sv[t + s]; si[t] = j;
+                }
+            }
+        }
+        barrier();
+    }
+    if (t == 0u) y[g] = p.mode == 3u ? si[0] : floatBitsToUint(sv[0]);
+}
