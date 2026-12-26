@@ -191,6 +191,8 @@ void Trainer::save(const std::string& path, const Json& extra) {
     meta["scheduler"] = sched_ ? sched_->name() : std::string("none");
     meta["created_unix"] = int64_t(std::time(nullptr));
     meta["extra"] = extra;
+    // Model architecture (if the caller recorded it) lets tools rebuild the model.
+    if (cfg_.extra.contains("model_config")) meta["model_config"] = cfg_.extra["model_config"];
     save_checkpoint(path, tensors, meta);
 }
 

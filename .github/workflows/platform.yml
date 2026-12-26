@@ -1,0 +1,102 @@
+name: BioCompute Platform
+# Platform runtime/SDK validation. Separate from the Apex Tech workflow (ci.yml).
+# Lavapipe is software Vulkan: it validates numerics, not RX 5700 XT performance.
+on:
+  push:
+    paths: ["platform/**", "tools/studio/**", ".github/workflows/platform.yml", "CMakeLists.txt"]
+  pull_request:
+    paths: ["platform/**", "tools/studio/**", ".github/workflows/platform.yml", "CMakeLists.txt"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux-lavapipe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain, Vulkan loader/headers, glslc, Lavapipe, numpy
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libvulkan-dev glslc mesa-vulkan-drivers python3-numpy
+      - name: Configure and build (platform only)
+        run: |
+          cmake -S platform -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+      - name: Platform tests (CPU reference + Lavapipe software Vulkan)
+        run: |
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -n "$VK_DRIVER_FILES"
+          ctest --test-dir build --output-on-failure
+      - name: SDK quickstart and diagnostics on gpu:0 (Lavapipe)
+        run: |
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          export PYTHONPATH=platform/python BIOCOMPUTE_LIBRARY=build/libbiocompute.so
+          python3 -m biocompute info
+          python3 -m biocompute selftest --device gpu:0
+          python3 platform/python/examples/quickstart.py --device gpu:0
+      - name: Studio core tests (headless)
+        if: hashFiles('tools/studio/test_studio_core.py') != ''
+        run: |
+          export PYTHONPATH=platform/python:tools/studio BIOCOMPUTE_LIBRARY=build/libbiocompute.so
+          python3 -m unittest discover -s tools/studio -p 'test_*.py' -v
+      - name: Upload generated kernel header for Windows builds
+        uses: actions/upload-artifact@v4
+        with:
+          name: bc-embedded-kernels
+          path: build/generated/bc_embedded_kernels.hpp
+
+  linux-cpu-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
+      - name: Build without Vulkan (CPU reference backend only)
+        run: |
+          cmake -S platform -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBIOCOMPUTE_WITH_VULKAN=OFF
+          cmake --build build
+          ctest --test-dir build -L cpu --output-on-failure
+
+  windows-mingw-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build mingw-w64 libvulkan-dev glslc zip
+      - name: Cross-compile Windows x64 (self-contained DLL, no SDK required at run time)
+        run: |
+          mkdir -p vkinc && cp -r /usr/include/vulkan vkinc/ && (cp -r /usr/include/vk_video vkinc/ || true)
+          cmake -S platform -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=$PWD/platform/cmake/toolchain-mingw64.cmake -DBC_VULKAN_INCLUDE=$PWD/vkinc
+          cmake --build build-win
+          cmake --install build-win --prefix BioCompute-Platform-Windows-x64
+          cp build-win/bin/bc_platform_tests.exe BioCompute-Platform-Windows-x64/bin/
+          cp platform/tests/cli_end_to_end.py BioCompute-Platform-Windows-x64/
+          cp platform/packaging/windows/*.ps1 platform/packaging/windows/README-WINDOWS.txt BioCompute-Platform-Windows-x64/ || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BioCompute-Platform-Windows-x64
+          path: BioCompute-Platform-Windows-x64
+
+  windows-msvc:
+    needs: linux-lavapipe
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bc-embedded-kernels
+          path: kernels
+      - name: Vulkan headers (header-only; the loader is resolved at run time)
+        run: git clone --depth 1 https://github.com/KhronosGroup/Vulkan-Headers vulkan-headers
+      - name: Configure and build with MSVC
+        run: |
+          cmake -S platform -B build -DBC_VULKAN_INCLUDE="${{ github.workspace }}/vulkan-headers/include" `
+            -DBIOCOMPUTE_PREBUILT_KERNELS="${{ github.workspace }}/kernels/bc_embedded_kernels.hpp"
+          cmake --build build --config Release
+      - name: CPU tests on Windows (hosted runners have no GPU; gpu tests skip)
+        run: |
+          python -m pip install numpy
+          ctest --test-dir build -C Release --output-on-failure
