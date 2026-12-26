@@ -30,7 +30,7 @@ Corpus `data/corpus.txt` (3,732,306 bytes) encoded with the Sinclair tokenizer (
 
 About 880 tokens/s on 2 CPU threads; 215 s wall time. A 24-token sample after 150 steps contains mostly frequent tokens (expected this early).
 
-**Full Sinclair architecture** (10 layers, 10 heads, width 640, context 128, vocab 8,000; 54,419,200 parameters, matching BioLLM), 3 steps, batch 8: losses 9.038, 9.045, 8.390 (initial ≈ ln 8000 = 8.99); 42–72 s per step on 2 CPU threads; peak host memory reported by the CPU backend 1.62 GB. This confirms the native path executes the full architecture end to end without PyTorch. It says nothing about GPU throughput.
+**Full Sinclair architecture** (10 layers, 10 heads, width 640, context 128, vocab 8,000; 54,419,200 parameters, matching BioLLM), 3 steps, batch 8: losses 9.038, 9.045, 8.390 (initial ≈ ln 8000 = 8.99); 42–72 s per step on 2 CPU threads; validation loss after step 3: 7.985 (1 batch); peak host memory reported by the CPU backend 1.62 GB. This confirms the native path executes the full architecture end to end without PyTorch. It says nothing about GPU throughput.
 
 ## Windows build
 
