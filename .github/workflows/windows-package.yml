@@ -14,12 +14,14 @@ jobs:
       - name: Install Vulkan SDK (headers, loader, glslc)
         shell: pwsh
         run: |
-          $version = "1.3.296.0"
+          # LunarG's stable "latest" link; the installed version is recorded in the log.
           $installer = Join-Path $env:RUNNER_TEMP "vulkan-sdk.exe"
-          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$version/windows/VulkanSDK-$version-Installer.exe" -OutFile $installer
-          $root = "C:\VulkanSDK\$version"
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe" -OutFile $installer
+          (Get-Item $installer).VersionInfo | Format-List ProductVersion, FileVersion
+          $root = "C:\VulkanSDK\current"
           $p = Start-Process -FilePath $installer -ArgumentList "--root", $root, "--accept-licenses", "--default-answer", "--confirm-command", "install" -Wait -PassThru -NoNewWindow
           if ($p.ExitCode -ne 0) { throw "Vulkan SDK install failed: $($p.ExitCode)" }
+          if (-not (Test-Path "$root\Bin\glslc.exe")) { throw "glslc missing after SDK install" }
           "VULKAN_SDK=$root" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           "$root\Bin" | Out-File $env:GITHUB_PATH -Append -Encoding utf8
       - name: Build native runtime, Control Center and package
