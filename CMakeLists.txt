@@ -339,6 +339,27 @@ foreach(SHADER apex_v2_gemm apex_v2_ops apex_v2_attention apex_v2_vector apex_v2
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}.comp" VERBATIM)
   list(APPEND APEX_V2_SHADERS "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv")
 endforeach()
+# Apex Tech V3 register-blocked GEMM variants (name:BM:BN:TM:TN:SPLIT)
+foreach(CFG "64x64:64:64:4:4:1" "128x64:128:64:8:4:1" "64x128:64:128:4:8:1" "128x128:128:128:8:8:1" "32x32:32:32:4:4:1" "64x64_s4:64:64:4:4:4" "128x64_s4:128:64:8:4:4")
+  string(REPLACE ":" ";" PARTS "${CFG}")
+  list(GET PARTS 0 V3NAME)
+  list(GET PARTS 1 V3BM)
+  list(GET PARTS 2 V3BN)
+  list(GET PARTS 3 V3TM)
+  list(GET PARTS 4 V3TN)
+  list(GET PARTS 5 V3SPLIT)
+  add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/apex_v3_gemm_${V3NAME}.spv"
+    COMMAND Vulkan::glslc --target-env=vulkan1.1 -O -DBM=${V3BM} -DBN=${V3BN} -DTM=${V3TM} -DTN=${V3TN} -DSPLIT=${V3SPLIT}
+      "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_v3_gemm.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/apex_v3_gemm_${V3NAME}.spv"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_v3_gemm.comp" VERBATIM)
+  list(APPEND APEX_V2_SHADERS "${CMAKE_CURRENT_BINARY_DIR}/apex_v3_gemm_${V3NAME}.spv")
+endforeach()
+foreach(SHADER apex_v3_split_reduce apex_v3_optimizer)
+  add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv"
+    COMMAND Vulkan::glslc --target-env=vulkan1.1 -O "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}.comp" VERBATIM)
+  list(APPEND APEX_V2_SHADERS "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv")
+endforeach()
 add_custom_target(apex_v2_shaders ALL DEPENDS ${APEX_V2_SHADERS})
 add_executable(biocompute_apex_v2 src/apex_v2.cpp)
 find_package(Threads REQUIRED)
@@ -375,3 +396,14 @@ target_link_libraries(biocompute_v22_kernel_test PRIVATE Vulkan::Vulkan)
 add_dependencies(biocompute_v22_kernel_test engine_shaders tuned_shaders stream_shaders arch_shaders apex_v2_shaders apex_shaders apex_ping_shaders)
 add_test(NAME v22_gemm_candidates COMMAND biocompute_v22_kernel_test "${CMAKE_CURRENT_BINARY_DIR}")
 set_tests_properties(v22_gemm_candidates PROPERTIES TIMEOUT 120)
+
+# Apex Tech V3 GEMM validation and benchmark tool
+add_executable(biocompute_apex_v3_gemm src/apex_v3_gemm.cpp)
+target_link_libraries(biocompute_apex_v3_gemm PRIVATE Vulkan::Vulkan)
+add_dependencies(biocompute_apex_v3_gemm engine_shaders tuned_shaders stream_shaders arch_shaders apex_v2_shaders)
+add_test(NAME v3_gemm_kernels COMMAND biocompute_apex_v3_gemm test "${CMAKE_CURRENT_BINARY_DIR}" 0)
+set_tests_properties(v3_gemm_kernels PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME apex_v3_end_to_end COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_apex_v3.py" "$<TARGET_FILE:biocompute_apex_v2>" "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(apex_v3_end_to_end PROPERTIES TIMEOUT 400)
+endif()

@@ -1,4 +1,4 @@
-"""BioCompute Control Center V1. Windows standalone packaging via PyInstaller."""
+"""BioCompute Control Center V1 (Apex Tech V3 controls). Windows standalone packaging via PyInstaller."""
 import json
 import os
 from pathlib import Path
@@ -11,6 +11,9 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from dataclasses import asdict
 from endurance_report import connect,inventory,pick_sensors,finite_value
+from apex_profile_report import build as build_profile
+import platform
+import time
 from biocompute_cli import (Settings,VERSION,APEX,train_command,benchmark_command,
     generate_command,load_yaml,export_corpus,read_ids,write_ids,BPE,exe)
 
@@ -41,16 +44,17 @@ class App:
         self.pool=tk.BooleanVar(value=self.settings.pooled);self.opt=tk.BooleanVar(value=self.settings.optimized)
         self.sensor_id=tk.StringVar(value=self.prefs.get("sensor_id",""));self.sensor_name=tk.StringVar(value=self.prefs.get("sensor_name",""));self.sensor_status=tk.StringVar(value="No sensor adapter selected")
         self.cache=tk.BooleanVar(value=bool(self.settings.cache_file) or not self.prefs.get("cache_disabled",False));self.recompute=tk.BooleanVar(value=self.settings.recompute);self.autotune=tk.BooleanVar(value=self.settings.autotune);self.mixed=tk.BooleanVar(value=self.settings.mixed);self.fast=tk.BooleanVar(value=self.settings.fast_path);self.qkv=tk.BooleanVar(value=self.settings.fused_qkv);self.nativehalf=tk.BooleanVar(value=self.settings.native_half);self.gpuprof=tk.BooleanVar(value=self.settings.profile_gpu);self.rdna4=tk.BooleanVar(value=self.settings.rdna4);self.matrix=tk.BooleanVar(value=self.settings.matrix);self.wave=tk.StringVar(value=str(self.settings.matrix_wave));self.v22=tk.BooleanVar(value=self.settings.v22);self.async_ckpt=tk.BooleanVar(value=self.settings.async_checkpoint);self.deep22=tk.BooleanVar(value=self.settings.deep_v22);self.graph=tk.BooleanVar(value=self.settings.graph_replay);self.kprof=tk.BooleanVar(value=self.settings.profile_kernels);self.dynscale=tk.BooleanVar(value=self.settings.dynamic_scale)
+        self.backend=tk.StringVar(value="V3" if self.settings.apex_v3 else "V2.2");self.wholestep=tk.BooleanVar(value=self.settings.whole_step);self.run_lines=[];self.gemm_rows=[];self.last_training_log=""
         self.paths={k:tk.StringVar(value=self.prefs.get(k,"")) for k in ("train","val","output","resume","initial","tokenizer","prompt","checkpoint")}
         top=ttk.Frame(root,padding=18);top.pack(fill="x")
         ttk.Label(top,text="BIOCOMPUTE",style="Heading.TLabel").pack(side="left")
         ttk.Label(top,text=f"  {VERSION}  /  APEX TECH {APEX}  /  CONTROL CENTER V1",foreground=MUTED).pack(side="left",padx=14)
         self.status=tk.StringVar(value="Idle • RX 5700 XT / RX 9070 XT");ttk.Label(top,textvariable=self.status).pack(side="right")
         nb=ttk.Notebook(root);nb.pack(fill="both",expand=True,padx=18,pady=(0,12))
-        pages={name:ttk.Frame(nb,padding=15) for name in ("Overview","Hardware","Training","Apex Tech","Memory","Benchmark","Generate","Diagnostics","Settings")}
+        pages={name:ttk.Frame(nb,padding=15) for name in ("Overview","Hardware","Training","Apex Tech","Apex V3","Memory","Benchmark","Generate","Diagnostics","Settings")}
         for name,page in pages.items():nb.add(page,text=name)
         p=pages["Overview"];self.title(p,"Compute overview","Live values come from engine output; physical sensors require an external provider.")
-        self.metrics={k:tk.StringVar(value="—") for k in ("device","parameters","step","loss","lr","tokens_per_second","validation_loss","allocated_bytes_including_staging")}
+        self.metrics={k:tk.StringVar(value="—") for k in ("device","parameters","step","loss","lr","tokens_per_second","validation_loss","allocated_bytes_including_staging","end_to_end_tokens_per_second","profile_sync_submissions","fused_steps","apex_v3_calls")}
         cards=ttk.Frame(p);cards.pack(fill="x")
         for i,(k,v) in enumerate(self.metrics.items()):
             cell=ttk.Frame(cards,padding=10);cell.grid(row=i//4,column=i%4,sticky="nsew")
@@ -93,9 +97,25 @@ class App:
         ttk.Combobox(p,textvariable=self.wave,values=("32","64"),state="readonly",width=8).pack(anchor="w")
         ttk.Checkbutton(p,text="V2.2 backward kernels (requires fast path; RDNA4 profile off)",variable=self.v22).pack(anchor="w",pady=4)
         ttk.Checkbutton(p,text="Deep V2.2 attention, gradient fusion and buffer reuse (requires V2.2)",variable=self.deep22).pack(anchor="w",pady=4)
-        ttk.Checkbutton(p,text="Reusable FP32 execution graphs (requires deep V2.2; no tuning/recompute/profiling)",variable=self.graph).pack(anchor="w",pady=4)
+        ttk.Checkbutton(p,text="Reusable FP32 execution graphs (requires deep V2.2; no recompute/profiling; tuning only with Apex V3)",variable=self.graph).pack(anchor="w",pady=4)
         ttk.Checkbutton(p,text="Per-kernel diagnostic timestamps (serialized; no graph/autotune)",variable=self.kprof).pack(anchor="w",pady=4)
         ttk.Checkbutton(p,text="Experimental adaptive loss scaling (V2.2 mixed; separate checkpoint precision state)",variable=self.dynscale).pack(anchor="w",pady=4)
+        p=pages["Apex V3"];self.title(p,"Apex Tech V3","Register-blocked V3 GEMMs, tuning together with graph replay, and a whole-step graph with a GPU-side optimizer. Every metric shown comes from runtime output.")
+        row=ttk.Frame(p);row.pack(anchor="w",pady=6);ttk.Label(row,text="Training backend",width=22).pack(side="left")
+        for label in ("V2.2","V3"):ttk.Radiobutton(row,text="Apex "+label,value=label,variable=self.backend).pack(side="left",padx=8)
+        ttk.Checkbutton(p,text="Whole-step graph: forward, backward and AdamW in one submission (V3, accumulation 1)",variable=self.wholestep).pack(anchor="w",pady=4)
+        ttk.Checkbutton(p,text="Correctness-gated shape autotuning with persistent winners (works with graph replay on V3)",variable=self.autotune).pack(anchor="w",pady=4)
+        bar=ttk.Frame(p);bar.pack(anchor="w",pady=10)
+        ttk.Button(bar,text="Apply V3 stock FP32 preset",command=self.v3_preset).pack(side="left")
+        ttk.Button(bar,text="Validate V3 kernels",command=self.v3_validate).pack(side="left",padx=8)
+        ttk.Button(bar,text="Sinclair GEMM benchmark (V2 vs V3)",command=self.v3_benchmark).pack(side="left")
+        ttk.Button(bar,text="Export diagnostic report…",command=self.export_report).pack(side="left",padx=8)
+        self.v3_status=tk.StringVar(value="No V3 benchmark yet in this session.");ttk.Label(p,textvariable=self.v3_status,foreground=MUTED,wraplength=950).pack(anchor="w",pady=4)
+        self.v3_table=ttk.Treeview(p,columns=("shape","best","gflops","v2","speedup"),show="headings",height=12)
+        for col,head,width in (("shape","M x N x K / layout",220),("best","Fastest valid kernel",200),("gflops","GFLOP/s",110),("v2","V2 default GFLOP/s",150),("speedup","Speedup",100)):
+            self.v3_table.heading(col,text=head);self.v3_table.column(col,width=width,anchor="w")
+        self.v3_table.pack(fill="both",expand=True,pady=6)
+        ttk.Label(p,text="Software Vulkan (llvmpipe/Lavapipe) numbers describe the CPU, not the GPU. Only stock-clock physical runs count toward release targets.",foreground=MUTED,wraplength=950).pack(anchor="w")
         p=pages["Memory"];self.title(p,"Memory manager","Allocation cap includes staging; it is not a measurement of total system VRAM usage.")
         self.field_grid(p,("budget_mib",),1)
         ttk.Checkbutton(p,text="Background checkpoint writer (one host snapshot, up to 1 GiB)",variable=self.async_ckpt).pack(anchor="w",pady=8)
@@ -143,7 +163,7 @@ class App:
     def cfg(self):
         defaults=Settings();vals={}
         for k,v in self.vars.items():vals[k]=type(getattr(defaults,k))(v.get())
-        return Settings(**vals,pooled=self.pool.get(),optimized=self.opt.get(),recompute=self.recompute.get(),autotune=self.autotune.get(),mixed=self.mixed.get(),fast_path=self.fast.get(),fused_qkv=self.qkv.get(),native_half=self.nativehalf.get(),profile_gpu=self.gpuprof.get(),rdna4=self.rdna4.get(),matrix=self.matrix.get(),matrix_wave=int(self.wave.get()),v22=self.v22.get(),async_checkpoint=self.async_ckpt.get(),deep_v22=self.deep22.get(),graph_replay=self.graph.get(),profile_kernels=self.kprof.get(),dynamic_scale=self.dynscale.get(),cache_file=str(HOME/f"pipeline-{vals['device']}.bin") if self.cache.get() else "").validate()
+        return Settings(**vals,pooled=self.pool.get(),optimized=self.opt.get(),recompute=self.recompute.get(),autotune=self.autotune.get(),mixed=self.mixed.get(),fast_path=self.fast.get(),fused_qkv=self.qkv.get(),native_half=self.nativehalf.get(),profile_gpu=self.gpuprof.get(),rdna4=self.rdna4.get(),matrix=self.matrix.get(),matrix_wave=int(self.wave.get()),v22=self.v22.get(),async_checkpoint=self.async_ckpt.get(),deep_v22=self.deep22.get(),graph_replay=self.graph.get(),profile_kernels=self.kprof.get(),dynamic_scale=self.dynscale.get(),apex_v3=self.backend.get()=="V3",whole_step=self.wholestep.get(),cache_file=str(HOME/f"pipeline-{vals['device']}.bin") if self.cache.get() else "").validate()
     def save(self):
         try:
             payload={"engine":asdict(self.cfg()),"paths":{**{k:v.get() for k,v in self.paths.items()},"sensor_id":self.sensor_id.get(),"sensor_name":self.sensor_name.get(),"cache_disabled":not self.cache.get()}}
@@ -177,7 +197,7 @@ class App:
         self.temp=tempfile.TemporaryDirectory(prefix="biocompute-ui-");base=Path(self.temp.name)
         try:cmd=make(base)
         except Exception as exc:self.temp.cleanup();self.temp=None;messagebox.showerror(label,str(exc));return
-        self.busy=True;self.finished=callback;self.stopfile=base/"stop" if stoppable else None
+        self.busy=True;self.finished=callback;self.stopfile=base/"stop" if stoppable else None;self.run_lines=[];self.run_label=label
         self.status.set(label+" running");self.points=[];self.draw()
         self.log.insert("end","\n"+subprocess.list2cmdline(cmd)+"\n")
         def job():
@@ -188,6 +208,35 @@ class App:
                 self.events.put(("done",self.proc.wait()))
             except Exception as exc:self.events.put(("log",str(exc)+"\n"));self.events.put(("done",1))
         threading.Thread(target=job,daemon=True).start()
+    def v3_preset(self):
+        # Stock FP32 candidate matching compare_v095.py --v3-experiment full.
+        for var,value in ((self.fast,True),(self.v22,True),(self.deep22,True),(self.graph,True),(self.async_ckpt,True),(self.wholestep,True),
+                          (self.mixed,False),(self.nativehalf,False),(self.rdna4,False),(self.matrix,False),(self.recompute,False),
+                          (self.kprof,False),(self.gpuprof,False),(self.dynscale,False),(self.qkv,False)):var.set(value)
+        self.backend.set("V3");self.vars["accumulation"].set("1");self.status.set("Apex V3 stock FP32 preset applied (not saved)")
+    def v3_validate(self):
+        self.launch(lambda b:[exe(self.cfg(),"biocompute_apex_v3_gemm"),"test",str(Path(self.cfg().build).resolve()),str(self.cfg().device)],"V3 kernel validation")
+    def v3_benchmark(self):
+        def done():
+            self.gemm_rows=[json.loads(l) for l in self.run_lines if l.startswith("{")]
+            report=build_profile("",self.gemm_rows)["gemm_benchmark"] or {"shapes":[],"invalid_kernels":[]}
+            for item in self.v3_table.get_children():self.v3_table.delete(item)
+            for r in report["shapes"]:
+                self.v3_table.insert("","end",values=(f"{r['m']} x {r['n']} x {r['k']} / {r['flags']}",r["best_kernel"],f"{r['best_gflops']:.1f}",f"{r['v2_default_gflops']:.1f}" if r["v2_default_gflops"] else "—",f"{r['speedup_vs_v2_default']:.2f}x" if r["speedup_vs_v2_default"] else "—"))
+            self.v3_status.set(f"{len(report['shapes'])} shapes measured; invalid kernels: {', '.join(report['invalid_kernels']) or 'none'}. Timing: GPU timestamps where available.")
+        self.launch(lambda b:[exe(self.cfg(),"biocompute_apex_v3_gemm"),"bench",str(Path(self.cfg().build).resolve()),str(self.cfg().device),"5","--sinclair"],"Sinclair GEMM benchmark",done)
+    def export_report(self):
+        path=filedialog.asksaveasfilename(defaultextension=".json",filetypes=[("JSON","*.json")])
+        if not path:return
+        try:
+            report=build_profile(self.last_training_log,self.gemm_rows)
+            report["exported_by"]="BioCompute Control Center "+VERSION+" / Apex "+APEX
+            report["exported_at_unix"]=time.time();report["host"]={"platform":platform.platform(),"python":platform.python_version()}
+            report["settings"]=asdict(self.cfg())
+            report["sensors"]={k:v.get() for k,v in self.sensor_values.items()}
+            report["note"]="Measured runtime output only; unavailable values are null. Software Vulkan results are not GPU measurements."
+            Path(path).write_text(json.dumps(report,indent=2),encoding="utf-8");self.status.set("Diagnostic report saved")
+        except Exception as exc:messagebox.showerror("Diagnostic report",str(exc))
     def train(self):
         self.launch(lambda b:train_command(self.cfg(),*(self.paths[k].get() for k in ("train","val","output")),b/"options.txt",self.paths["resume"].get(),self.paths["initial"].get(),b/"stop"),"Native training",stoppable=True)
     def stop(self):
@@ -262,7 +311,7 @@ class App:
             while True:
                 kind,value=self.events.get_nowait()
                 if kind=="log":
-                    self.log.insert("end",value);self.log.see("end")
+                    self.log.insert("end",value);self.log.see("end");self.run_lines.append(value)
                     if value.startswith("device="):self.metrics["device"].set(value.split(" vendor=")[0][7:])
                     for k,v in re.findall(r"(\w+)=([^\s]+)",value):
                         if k in self.metrics and k!="device":self.metrics[k].set(v)
@@ -275,6 +324,7 @@ class App:
                         row=data.get(k,{});v=row.get("value");var.set(f"{v:.2f} ({row.get('name','')})" if v is not None else "Unavailable")
                 else:
                     self.status.set("Completed" if value==0 else f"Failed / skipped (exit {value})")
+                    if getattr(self,"run_label","")=="Native training":self.last_training_log="".join(self.run_lines)
                     if value==0 and self.finished:
                         try:self.finished()
                         except Exception as exc:messagebox.showerror("Output",str(exc))

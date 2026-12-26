@@ -1,0 +1,133 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+// Apex Tech V3 register-blocked FP32 GEMM.
+//
+// C[m,n] = op(A)[m,k] * op(B)[k,n] (+ bias[n])
+//   flags bit 0: A stored K x M (transposed)   otherwise M x K
+//   flags bit 1: B stored N x K (transposed)   otherwise K x N
+//   flags bit 2: add bias (ignored by split-K partial passes; the reduce adds it)
+//
+// Each invocation owns a TM x TN register tile. LDS holds A as [BK][BM] and B as
+// [BK][BN], both as vec4, so every inner-loop LDS access is one 16-byte read
+// (ds_read_b128 on RDNA). The next K slice is fetched from global memory into
+// registers while the current slice is consumed from LDS.
+//
+// Alignment contract (checked by the host): n % 4 == 0, and the leading dimension
+// read as vec4 for each operand is a multiple of 4 (k for row-major A or
+// transposed B, m for transposed A). Ragged tile edges are zero-filled.
+#ifndef BM
+#define BM 64
+#endif
+#ifndef BN
+#define BN 64
+#endif
+#ifndef TM
+#define TM 4
+#endif
+#ifndef TN
+#define TN 4
+#endif
+#ifndef BK
+#define BK 16
+#endif
+#ifndef SPLIT
+#define SPLIT 1
+#endif
+#define TX (BN/TN)
+#define TY (BM/TM)
+#define THREADS (TX*TY)
+#define A_VECS (BM*BK/4)
+#define B_VECS (BN*BK/4)
+#define A_LOADS ((A_VECS+THREADS-1)/THREADS)
+#define B_LOADS ((B_VECS+THREADS-1)/THREADS)
+layout(local_size_x=TX,local_size_y=TY) in;
+layout(std430,set=0,binding=0) readonly buffer A{vec4 a[];};
+layout(std430,set=0,binding=1) readonly buffer B{vec4 b[];};
+layout(std430,set=0,binding=2) writeonly buffer C{vec4 c[];};
+layout(std430,set=0,binding=3) readonly buffer D{float d[];};
+layout(push_constant) uniform Params{uint m,n,k,flags;}p;
+shared vec4 sa[BK][BM/4];
+shared vec4 sb[BK][BN/4];
+vec4 ra[A_LOADS];
+vec4 rb[B_LOADS];
+
+void fetch(uint t,uint tid,uint r0,uint c0){
+ [[unroll]] for(uint s=0u;s<uint(A_LOADS);++s){
+  uint i=tid+s*uint(THREADS);
+  if(i<uint(A_VECS)){
+   if((p.flags&1u)==0u){uint r=i/uint(BK/4),q=(i%uint(BK/4))*4u;
+    ra[s]=(r0+r<p.m&&t+q<p.k)?a[((r0+r)*p.k+t+q)/4u]:vec4(0);}
+   else{uint q=i/uint(BM/4),r=(i%uint(BM/4))*4u;
+    ra[s]=(t+q<p.k&&r0+r<p.m)?a[((t+q)*p.m+r0+r)/4u]:vec4(0);}
+  }
+ }
+ [[unroll]] for(uint s=0u;s<uint(B_LOADS);++s){
+  uint i=tid+s*uint(THREADS);
+  if(i<uint(B_VECS)){
+   if((p.flags&2u)==0u){uint q=i/uint(BN/4),col=(i%uint(BN/4))*4u;
+    rb[s]=(t+q<p.k&&c0+col<p.n)?b[((t+q)*p.n+c0+col)/4u]:vec4(0);}
+   else{uint col=i/uint(BK/4),q=(i%uint(BK/4))*4u;
+    rb[s]=(c0+col<p.n&&t+q<p.k)?b[((c0+col)*p.k+t+q)/4u]:vec4(0);}
+  }
+ }
+}
+
+void store(uint tid){
+ [[unroll]] for(uint s=0u;s<uint(A_LOADS);++s){
+  uint i=tid+s*uint(THREADS);
+  if(i<uint(A_VECS)){
+   if((p.flags&1u)==0u){uint r=i/uint(BK/4),q=(i%uint(BK/4))*4u;
+    [[unroll]] for(uint j=0u;j<4u;++j)sa[q+j][r>>2u][r&3u]=ra[s][j];}
+   else{uint q=i/uint(BM/4),r=i%uint(BM/4);sa[q][r]=ra[s];}
+  }
+ }
+ [[unroll]] for(uint s=0u;s<uint(B_LOADS);++s){
+  uint i=tid+s*uint(THREADS);
+  if(i<uint(B_VECS)){
+   if((p.flags&2u)==0u){uint q=i/uint(BN/4),col=i%uint(BN/4);sb[q][col]=rb[s];}
+   else{uint col=i/uint(BK/4),q=(i%uint(BK/4))*4u;
+    [[unroll]] for(uint j=0u;j<4u;++j)sb[q+j][col>>2u][col&3u]=rb[s][j];}
+  }
+ }
+}
+
+void main(){
+ uint tx=gl_LocalInvocationID.x,ty=gl_LocalInvocationID.y,tid=ty*uint(TX)+tx;
+ uint rowTiles=(p.m+uint(BM)-1u)/uint(BM);
+ uint slice=gl_WorkGroupID.y/rowTiles;
+ uint r0=(gl_WorkGroupID.y%rowTiles)*uint(BM),c0=gl_WorkGroupID.x*uint(BN);
+ uint tiles=(p.k+uint(BK)-1u)/uint(BK);
+ uint first=slice*tiles/uint(SPLIT),last=(slice+1u)*tiles/uint(SPLIT);
+ vec4 acc[TM][TN/4];
+ [[unroll]] for(uint i=0u;i<uint(TM);++i)[[unroll]] for(uint j=0u;j<uint(TN/4);++j)acc[i][j]=vec4(0);
+ uint t0=first*uint(BK),t1=last*uint(BK);
+ if(t0<t1)fetch(t0,tid,r0,c0);
+ for(uint t=t0;t<t1;t+=uint(BK)){
+  store(tid);
+  barrier();
+  if(t+uint(BK)<t1)fetch(t+uint(BK),tid,r0,c0);
+  [[unroll]] for(uint kk=0u;kk<uint(BK);++kk){
+   vec4 av[TM/4],bv[TN/4];
+   [[unroll]] for(uint i=0u;i<uint(TM/4);++i)av[i]=sa[kk][i*uint(TY)+ty];
+   [[unroll]] for(uint j=0u;j<uint(TN/4);++j)bv[j]=sb[kk][j*uint(TX)+tx];
+   [[unroll]] for(uint i=0u;i<uint(TM/4);++i)[[unroll]] for(uint r=0u;r<4u;++r)
+    [[unroll]] for(uint j=0u;j<uint(TN/4);++j)acc[i*4u+r][j]=fma(vec4(av[i][r]),bv[j],acc[i*4u+r][j]);
+  }
+  barrier();
+ }
+ [[unroll]] for(uint i=0u;i<uint(TM/4);++i)[[unroll]] for(uint r=0u;r<4u;++r){
+  uint row=r0+(i*uint(TY)+ty)*4u+r;
+  if(row>=p.m)continue;
+  [[unroll]] for(uint j=0u;j<uint(TN/4);++j){
+   uint col=c0+(j*uint(TX)+tx)*4u;
+   if(col>=p.n)continue;
+   vec4 v=acc[i*4u+r][j];
+#if SPLIT>1
+   c[(slice*p.m*p.n+row*p.n+col)/4u]=v;
+#else
+   if((p.flags&4u)!=0u)v+=vec4(d[col],d[col+1u],d[col+2u],d[col+3u]);
+   c[(row*p.n+col)/4u]=v;
+#endif
+  }
+ }
+}

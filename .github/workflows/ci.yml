@@ -5,7 +5,7 @@ permissions:
 jobs:
   build-and-test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Install Vulkan development tools and CPU Vulkan driver
@@ -44,6 +44,12 @@ jobs:
           python3 tools/apex_tune.py --build build --device 0 --notes "Software Vulkan CI" --quick --repeats 3 --batch 1 --out build/apex-ci.json
           python3 tools/apex_tune.py --build build --device 0 --notes "Software Vulkan CI recheck" --reuse build/apex-ci.json --repeats 3 --out build/apex-recheck-ci.json
           python3 tools/apex_validate.py --build build --device 0 --cases 8 --out build/apex-validation-ci.json
+      - name: Apex V3 Sinclair GEMM benchmark and profiler report smoke (software Vulkan)
+        run: |
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          ./build/biocompute_apex_v3_gemm bench build 0 1 256 192 320 6 > build/v3-gemm-ci.jsonl
+          python3 tools/apex_profile_report.py --gemm build/v3-gemm-ci.jsonl --out build/v3-profile-ci.json
+          python3 tools/catalyst_adapter.py sweep --build build --out build/v3-sweep-ci --shapes quick --max-variants 6 --repeats 2 --top 2
       - name: Install CPU PyTorch for bridge parity
         run: |
           python -m venv .bridge-venv

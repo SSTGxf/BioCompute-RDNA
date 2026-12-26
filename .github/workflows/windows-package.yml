@@ -1,0 +1,39 @@
+name: BioCompute Windows hardware-test package
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Vulkan SDK (headers, loader, glslc)
+        shell: pwsh
+        run: |
+          $version = "1.3.296.0"
+          $installer = Join-Path $env:RUNNER_TEMP "vulkan-sdk.exe"
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$version/windows/VulkanSDK-$version-Installer.exe" -OutFile $installer
+          $root = "C:\VulkanSDK\$version"
+          $p = Start-Process -FilePath $installer -ArgumentList "--root", $root, "--accept-licenses", "--default-answer", "--confirm-command", "install" -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "Vulkan SDK install failed: $($p.ExitCode)" }
+          "VULKAN_SDK=$root" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "$root\Bin" | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Build native runtime, Control Center and package
+        shell: pwsh
+        run: ./tools/package_biocompute.ps1 -Output package -Zip
+      - name: Check package contents
+        shell: pwsh
+        run: |
+          foreach ($f in @("biocompute_apex_v2.exe","biocompute_apex_v3_gemm.exe","biocompute_info.exe","apex_v3_gemm_128x128.spv","apex_v3_optimizer.spv","BioCompute-Control-Center.exe","tools/run_apex_v3_hardware_tests.ps1","tests/test_apex_v3.py","SOURCE_COMMIT.txt")) {
+            if (-not (Test-Path (Join-Path package $f))) { throw "Missing from package: $f" }
+          }
+          Get-Content package/SOURCE_COMMIT.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BioCompute-v0.9.7-ApexV3-hardware-test-package
+          path: package/
+          if-no-files-found: error

@@ -2,3 +2,4 @@
 /.vs/
 *.spv
 *.log
+__pycache__/

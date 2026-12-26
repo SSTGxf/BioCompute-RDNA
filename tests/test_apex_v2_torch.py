@@ -33,7 +33,7 @@ class Model(nn.Module):
         z=self.token_emb(x)+self.pos_emb(torch.arange(x.shape[1]))
         return F.linear(self.ln_f(self.blocks(z)),self.token_emb.weight)
 
-def run(exe,shader,b,t,d,h,l,v,steps):
+def run(exe,shader,b,t,d,h,l,v,steps,options=None):
     torch.manual_seed(17);model=Model(t,d,h,l,v)
     params=list(model.named_parameters())
     x=torch.arange(b*t).reshape(b,t)%v;y=(x+1)%v
@@ -43,7 +43,10 @@ def run(exe,shader,b,t,d,h,l,v,steps):
     with tempfile.TemporaryDirectory() as tmp:
         inp=pathlib.Path(tmp)/"weights.bin";out=pathlib.Path(tmp)/"evidence.bin"
         inp.write_bytes(b"".join(pack(p) for _,p in params))
-        process=subprocess.run([str(exe),*map(str,(b,t,d,h,l,v,steps)),str(shader),"0","0",".001",str(inp),str(out)],capture_output=True,text=True,timeout=120)
+        extra=[]
+        if options:
+            opt=pathlib.Path(tmp)/"options.txt";opt.write_text(options);extra=["--options",str(opt)]
+        process=subprocess.run([str(exe),*map(str,(b,t,d,h,l,v,steps)),str(shader),"0","0",".001",str(inp),str(out),*extra],capture_output=True,text=True,timeout=120)
         print(process.stdout,process.stderr,flush=True)
         if process.returncode:raise RuntimeError("Vulkan training failed")
         data=out.read_bytes();offset=0
@@ -65,10 +68,14 @@ def run(exe,shader,b,t,d,h,l,v,steps):
         for name,p in params:
             torch.testing.assert_close(read(p.shape),p.detach(),atol=2e-4,rtol=2e-3,msg=name)
         assert offset==len(data)
-    print("Apex Tech V2 PyTorch parity PASS",b,t,d,h,l,v,steps)
+    print("Apex Tech PyTorch parity PASS",b,t,d,h,l,v,steps,"options:",(options or "default").replace("\n"," "))
 
 if __name__=="__main__":
     torch.set_num_threads(1)
     exe=pathlib.Path(sys.argv[1]).resolve();shader=pathlib.Path(sys.argv[2]).resolve()
     run(exe,shader,2,4,8,2,2,16,3)
     run(exe,shader,2,3,6,3,2,13,2)
+    # Apex V3: register-blocked GEMMs, whole-step graph and GPU-side clipping/AdamW.
+    v3="fast_path=1\nv22=1\ndeep_v22=1\napex_v3=1\nwhole_step=1\ngraph_replay=1\n"
+    run(exe,shader,2,4,8,2,2,16,3,v3)
+    run(exe,shader,2,3,6,3,2,13,2,v3)

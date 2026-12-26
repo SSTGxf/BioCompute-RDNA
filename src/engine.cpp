@@ -30,10 +30,10 @@ class Engine{
     VkInstance instance{};VkDevice dev{};VkQueue queue{};VkPhysicalDeviceProperties prop{};
     VkPhysicalDeviceMemoryProperties mem{};VkCommandPool pool{};VkCommandBuffer cmd{};
     VkFence fence{};VkQueryPool query{},kernelQuery{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
-    VkDescriptorPool dp{};std::array<VkPipeline,152> pipes{};std::vector<Buf> bufs;
+    VkDescriptorPool dp{};std::array<VkPipeline,192> pipes{};std::vector<Buf> bufs;
     VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false,persistentDescriptors=false;uint64_t descriptorHits=0,descriptorAllocations=0;U descriptorCapacity=256;bool graphDescriptors=false;std::map<uint64_t,VkCommandBuffer> graphs;uint64_t graphRecords=0,graphReplays=0;bool matrixEnabled=false;U matrixFormat=0,matrixDepth=16;bool useArena=false;std::vector<ArenaBlock> arenas;std::array<AsyncSlot,2> asyncSlots{};U asyncIndex{};
     uint64_t syncSubmissions=0,gpuSamples=0,smallUploads=0; double syncWallMs=0,gpuWallMs=0;bool profileGpu=false,profileKernels=false;std::vector<U> kernelTrace;std::map<U,std::pair<uint64_t,double>> kernelTotals;
-    U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{},allocationLimit=std::numeric_limits<VkDeviceSize>::max();std::filesystem::path cachePath;
+    size_t controlBuffer=SIZE_MAX;U layoutBindings=4;bool subgroupControl=false,enableVariantSubgroups=false;U subgroupMin=0,subgroupMax=0;U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{},allocationLimit=std::numeric_limits<VkDeviceSize>::max();std::filesystem::path cachePath;
 public:
     Engine()=default;Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
     ~Engine(){if(dev){vkDeviceWaitIdle(dev);
@@ -50,7 +50,7 @@ public:
         for(auto& block:arenas)if(block.memory)vkFreeMemory(dev,block.memory,nullptr);
         vkDestroyDevice(dev,nullptr);}if(instance)vkDestroyInstance(instance,nullptr);}
     void init(U idx,const std::filesystem::path& dir,VkDeviceSize staging,bool tuned=false,U requestedSubgroup=0,bool enableMatrix=false,U requestedFormat=0,U requestedDepth=16,bool retainDescriptors=false,bool graphMode=false,bool cachedStage=false){
-        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.6";
+        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.7";
         U loader=VK_API_VERSION_1_0;
         auto enumerateVersion=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(vkGetInstanceProcAddr(VK_NULL_HANDLE,"vkEnumerateInstanceVersion"));
         if(enumerateVersion)ck(enumerateVersion(&loader),"instance version");
@@ -91,6 +91,9 @@ public:
             VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};f.pNext=&sgFeat;vkGetPhysicalDeviceFeatures2(phys,&f);
             VkPhysicalDeviceProperties2 p{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};p.pNext=&sgProp;vkGetPhysicalDeviceProperties2(phys,&p);
         }
+        subgroupControl=(hasSG||api>=VK_API_VERSION_1_3)&&sgFeat.subgroupSizeControl&&(sgProp.requiredSubgroupSizeStages&VK_SHADER_STAGE_COMPUTE_BIT);subgroupMin=sgProp.minSubgroupSize;subgroupMax=sgProp.maxSubgroupSize;
+        if(!requestedSubgroup&&enableVariantSubgroups&&subgroupControl){sgFeat.computeFullSubgroups=VK_FALSE;sgFeat.pNext=const_cast<void*>(di.pNext);di.pNext=&sgFeat;if(api<VK_API_VERSION_1_3)enabled.push_back(subgroupExt);}
+        else subgroupControl=subgroupControl&&requestedSubgroup;
         if(requestedSubgroup){
             req((hasSG||api>=VK_API_VERSION_1_3)&&sgFeat.subgroupSizeControl&&(sgProp.requiredSubgroupSizeStages&VK_SHADER_STAGE_COMPUTE_BIT)
                 &&requestedSubgroup>=sgProp.minSubgroupSize&&requestedSubgroup<=sgProp.maxSubgroupSize
@@ -206,11 +209,12 @@ public:
         VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};ca.commandPool=pool;ca.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ca.commandBufferCount=1;ck(vkAllocateCommandBuffers(dev,&ca,&cmd),"command");
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};ck(vkCreateFence(dev,&fi,nullptr,&fence),"fence");
         if(bits){VkQueryPoolCreateInfo qp{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};qp.queryType=VK_QUERY_TYPE_TIMESTAMP;qp.queryCount=2;ck(vkCreateQueryPool(dev,&qp,nullptr,&query),"query");}
-        std::array<VkDescriptorSetLayoutBinding,4> bs{};for(U i=0;i<4;++i)bs[i]={i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
-        VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};dl.bindingCount=4;dl.pBindings=bs.data();ck(vkCreateDescriptorSetLayout(dev,&dl,nullptr,&dsl),"layout");
+        layoutBindings=l.maxPerStageDescriptorStorageBuffers>=5&&l.maxDescriptorSetStorageBuffers>=5?5u:4u;
+        std::array<VkDescriptorSetLayoutBinding,5> bs{};for(U i=0;i<5;++i)bs[i]={i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
+        VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};dl.bindingCount=layoutBindings;dl.pBindings=bs.data();ck(vkCreateDescriptorSetLayout(dev,&dl,nullptr,&dsl),"layout");
         VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,32};VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pli.setLayoutCount=1;pli.pSetLayouts=&dsl;pli.pushConstantRangeCount=1;pli.pPushConstantRanges=&range;ck(vkCreatePipelineLayout(dev,&pli,nullptr,&pl),"pipeline layout");
         persistentDescriptors=retainDescriptors;graphDescriptors=graphMode;descriptorCapacity=graphMode?8192u:retainDescriptors?4096u:256u;
-        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,descriptorCapacity*4};VkDescriptorPoolCreateInfo pd{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pd.maxSets=descriptorCapacity;pd.poolSizeCount=1;pd.pPoolSizes=&ps;ck(vkCreateDescriptorPool(dev,&pd,nullptr,&dp),"descriptor pool");
+        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,descriptorCapacity*5};VkDescriptorPoolCreateInfo pd{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pd.maxSets=descriptorCapacity;pd.poolSizeCount=1;pd.pPoolSizes=&ps;ck(vkCreateDescriptorPool(dev,&pd,nullptr,&dp),"descriptor pool");
         const char* names[]={"gemm_rect.spv","pack.spv","neural.spv","gemm_half.spv","train.spv","gemm_tuned16.spv","gemm_tuned32.spv","gemm_tuned16_half.spv","gemm_tuned32_half.spv","gemm_tuned64.spv","gemm_tuned64_half.spv","stream_scalar.spv","stream_vector.spv","gemm_depth8.spv","gemm_depth8_half.spv","gemm_depth32.spv","gemm_depth32_half.spv","gemm_vector16.spv"};
         for(U i=0;i<(tuned?18u:5u);++i){
             if((i==3||i==7||i==8||i==10||i==14||i==16)&&!nativeHalf)continue;
@@ -286,6 +290,23 @@ public:
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.layout=pl;ci.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=sm;ci.stage.pName="main";
         auto r=vkCreateComputePipelines(dev,pipelineCache,1,&ci,nullptr,&pipes[slot]);vkDestroyShaderModule(dev,sm,nullptr);ck(r,"Extra pipeline");
     }
+    // Loads an arbitrary SPIR-V file into an extra slot, optionally with a required
+    // subgroup size (wave32/wave64 on RDNA). Returns false if the device cannot honour it.
+    bool loadVariant(const std::filesystem::path& file,U slot,U subgroup=0){
+        req(slot>=161&&slot<pipes.size(),"Invalid variant slot");
+        if(pipes[slot]){vkDeviceWaitIdle(dev);vkDestroyPipeline(dev,pipes[slot],nullptr);pipes[slot]=VK_NULL_HANDLE;}
+        if(subgroup&&!(subgroupControl&&subgroup>=subgroupMin&&subgroup<=subgroupMax))return false;
+        std::ifstream f(file,std::ios::binary|std::ios::ate);req(bool(f),"Missing variant shader");
+        std::streamoff len=f.tellg();req(len>0&&len%4==0&&len<=16*1024*1024,"Invalid shader length");
+        std::vector<U> code(size_t(len)/4);f.seekg(0);req(bool(f.read(reinterpret_cast<char*>(code.data()),len))&&code[0]==0x07230203u,"Variant shader read");
+        VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};si.codeSize=code.size()*4;si.pCode=code.data();VkShaderModule sm{};
+        ck(vkCreateShaderModule(dev,&si,nullptr,&sm),"Variant module");
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.layout=pl;ci.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=sm;ci.stage.pName="main";
+        VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT required{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT};required.requiredSubgroupSize=subgroup;
+        if(subgroup)ci.stage.pNext=&required;
+        auto r=vkCreateComputePipelines(dev,pipelineCache,1,&ci,nullptr,&pipes[slot]);vkDestroyShaderModule(dev,sm,nullptr);
+        if(r!=VK_SUCCESS){pipes[slot]=VK_NULL_HANDLE;return false;}return true;
+    }
     void splitGemm(size_t a,size_t b,size_t scratch,size_t c,size_t bias,U m,U n,U k,U splits,U flags){
         req(m&&n&&k&&splits>=2&&splits<=16&&splits<=k&&(flags==0||flags==2||flags==6),"Invalid split-K");
         auto sz=[&](size_t id){return bufs.at(id).size;};
@@ -304,6 +325,33 @@ public:
         req(m&&n&&mode<=3&&bytes<=uint64_t(UINT32_MAX-63)*4&&bufs.at(a).size>=bytes&&bufs.at(c).size>=bytes
             &&(mode==0||bufs.at(b).size>=bytes)&&(mode>1||(m==n&&k)),"Invalid backward op");
         dispatch(130,{a,b,c,a},{m,n,k,mode},U((uint64_t(m)*n+63)/64));
+    }
+    // Apex Tech V3 register-blocked GEMM family (pipelines 152-159).
+    struct V3Shape{U bm,bn,split;const char* name;};
+    static constexpr U kV3Configs=7;
+    static V3Shape v3Shape(U config){
+        static const V3Shape shapes[kV3Configs]={{64,64,1,"apex_v3_gemm_64x64.spv"},{128,64,1,"apex_v3_gemm_128x64.spv"},{64,128,1,"apex_v3_gemm_64x128.spv"},{128,128,1,"apex_v3_gemm_128x128.spv"},{32,32,1,"apex_v3_gemm_32x32.spv"},{64,64,4,"apex_v3_gemm_64x64_s4.spv"},{128,64,4,"apex_v3_gemm_128x64_s4.spv"}};
+        req(config<kV3Configs,"Invalid V3 GEMM configuration");return shapes[config];
+    }
+    bool supportsV3Gemm()const{auto& l=prop.limits;return l.maxComputeWorkGroupInvocations>=256&&l.maxComputeWorkGroupSize[0]>=16&&l.maxComputeWorkGroupSize[1]>=16&&l.maxComputeSharedMemorySize>=16384;}
+    // Loads every V3 pipeline the device can run. Returns the number of GEMM configurations available.
+    U loadV3(const std::filesystem::path& dir){
+        if(!supportsV3Gemm())return 0;U count=0;
+        for(U c=0;c<kV3Configs;++c){loadExtra(dir,152+c,v3Shape(c).name);++count;}
+        loadExtra(dir,159,"apex_v3_split_reduce.spv");return count;
+    }
+    bool hasV3(U config)const{return config<kV3Configs&&pipes[152+config]&&(v3Shape(config).split==1||pipes[159]);}
+    static bool v3Aligned(U m,U n,U k,U flags){return n%4==0&&((flags&1)?m%4==0:k%4==0)&&((flags&2)?k%4==0:true);}
+    uint64_t v3Scratch(U config,U m,U n)const{return uint64_t(v3Shape(config).split)*m*n;}
+    void v3Gemm(size_t a,size_t b,size_t c,size_t bias,U m,U n,U k,U flags,U config,size_t scratch=0){
+        auto shape=v3Shape(config);auto sz=[&](size_t i){return bufs.at(i).size/4;};
+        req(hasV3(config)&&m&&n&&k&&flags<=7&&v3Aligned(m,n,k,flags),"V3 GEMM shape or alignment");
+        req(sz(a)>=uint64_t(m)*k&&sz(b)>=uint64_t(n)*k&&sz(c)>=uint64_t(m)*n&&(!(flags&4)||sz(bias)>=n),"V3 GEMM buffers");
+        U rows=(m+shape.bm-1)/shape.bm,cols=(n+shape.bn-1)/shape.bn;
+        if(shape.split==1){dispatch(152+config,{a,b,c,bias},{m,n,k,flags},cols,rows);return;}
+        req(scratch&&scratch!=c&&sz(scratch)>=v3Scratch(config,m,n)&&k>=shape.split,"V3 split-K scratch");
+        dispatch(152+config,{a,b,scratch,bias},{m,n,k,flags&3},cols,rows*shape.split);computeBarrier();
+        dispatch(159,{scratch,scratch,c,bias},{m,n,shape.split,flags&4},v2Groups(uint64_t(m)*n/4));
     }
     void v2Gemm(size_t a,size_t b,size_t c,size_t bias,U m,U n,U k,U flags,bool optimized=true){
         auto sz=[&](size_t i){return bufs.at(i).size/4;};
@@ -328,6 +376,8 @@ public:
     uint64_t v2Allocated()const{return allocated;}
     uint64_t v2BufferBytes(size_t id)const{return bufs.at(id).size;}
     void setArena(bool on){useArena=on;}
+    // Must precede init(): enables the subgroup-size-control feature so loadVariant can request wave32/wave64.
+    void allowVariantSubgroups(){req(!dev,"Set before initialization");enableVariantSubgroups=true;}
     void setPipelineCachePath(const std::filesystem::path& p){req(!dev,"Set cache path before initialization");cachePath=p;}
     void savePipelineCache(){
         if(cachePath.empty())return;
@@ -421,6 +471,13 @@ public:
         for(size_t id:ids){auto& b=bufs.at(id);req(id!=dest&&offset<=bufs.at(dest).size&&b.size<=bufs.at(dest).size-offset,"Checkpoint staging capacity");VkBufferCopy region{0,offset,b.size};vkCmdCopyBuffer(cmd,b.b,bufs[dest].b,1,&region);offset+=b.size;}
         req(offset==bufs.at(dest).size,"Checkpoint staging size");barrier(VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT);submit();return bufs.at(dest).map;
     }
+    // Binds one device-local control block at binding 4 of every descriptor set. Must be
+    // called before any graph is recorded; cached descriptor sets are discarded.
+    bool supportsControlBuffer()const{return layoutBindings==5;}
+    void setControlBuffer(size_t id){
+        req(layoutBindings==5&&graphs.empty()&&!bufs.at(id).map&&bufs.at(id).size>=32,"Control block binding unavailable or invalid");
+        vkDeviceWaitIdle(dev);descriptors.clear();ck(vkResetDescriptorPool(dev,dp,0),"reset descriptors");controlBuffer=id;
+    }
     uint64_t smallUploadCount()const{return smallUploads;}
     void begin(){ck(vkResetCommandBuffer(cmd,0),"reset command");
         if(!graphDescriptors&&(!persistentDescriptors||descriptors.size()>descriptorCapacity-256)){descriptors.clear();ck(vkResetDescriptorPool(dev,dp,0),"reset descriptors");}VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};ck(vkBeginCommandBuffer(cmd,&bi),"begin");if(profileGpu)startTime();if(profileKernels){kernelTrace.clear();vkCmdResetQueryPool(cmd,kernelQuery,0,2048);}}
@@ -447,7 +504,7 @@ public:
         VkCommandBuffer normal=cmd;auto it=graphs.find(key);
         try{
             if(it==graphs.end()){
-                req(graphs.size()<4,"Graph cache capacity");VkCommandBuffer g{};
+                req(graphs.size()<8,"Graph cache capacity");VkCommandBuffer g{};
                 VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};ai.commandPool=pool;ai.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ai.commandBufferCount=1;ck(vkAllocateCommandBuffers(dev,&ai,&g),"graph allocate");
                 cmd=g;VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};ck(vkBeginCommandBuffer(cmd,&bi),"graph begin");barrier();record();barrier();ck(vkEndCommandBuffer(cmd),"graph end");graphs.emplace(key,g);++graphRecords;
             }else{cmd=it->second;++graphReplays;}
@@ -546,9 +603,9 @@ public:
         req(!graphDescriptors||descriptors.size()<descriptorCapacity,"Pinned graph descriptor capacity exceeded");
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};ai.descriptorPool=dp;ai.descriptorSetCount=1;ai.pSetLayouts=&dsl;
         ck(vkAllocateDescriptorSets(dev,&ai,&ds),"descriptor set");++descriptorAllocations;
-        std::array<VkDescriptorBufferInfo,4> infos{};std::array<VkWriteDescriptorSet,4> writes{};
-        for(U i=0;i<4;++i){auto& b=bufs.at(ids[i]);infos[i]={b.b,0,b.size};writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=ds;writes[i].dstBinding=i;writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[i].pBufferInfo=&infos[i];}
-        vkUpdateDescriptorSets(dev,4,writes.data(),0,nullptr);if(reuseDescriptors)descriptors.emplace(ids,ds);}
+        std::array<VkDescriptorBufferInfo,5> infos{};std::array<VkWriteDescriptorSet,5> writes{};U bound=controlBuffer==SIZE_MAX?4u:5u;
+        for(U i=0;i<bound;++i){auto& b=bufs.at(i<4?ids[i]:controlBuffer);infos[i]={b.b,0,b.size};writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=ds;writes[i].dstBinding=i;writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[i].pBufferInfo=&infos[i];}
+        vkUpdateDescriptorSets(dev,bound,writes.data(),0,nullptr);if(reuseDescriptors)descriptors.emplace(ids,ds);}
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipes[kernel]);vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pl,0,1,&ds,0,nullptr);vkCmdPushConstants(cmd,pl,VK_SHADER_STAGE_COMPUTE_BIT,0,16,&p);P zero{};vkCmdPushConstants(cmd,pl,VK_SHADER_STAGE_COMPUTE_BIT,16,16,extra?extra:&zero);if(profileKernels){req(kernelTrace.size()<1024,"Kernel timestamp capacity");U idx=U(kernelTrace.size()*2);barrier();vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,kernelQuery,idx);vkCmdDispatch(cmd,x,y,1);barrier();vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,kernelQuery,idx+1);kernelTrace.push_back(kernel);}else vkCmdDispatch(cmd,x,y,1);
     }
     void gemm(size_t a,size_t b,size_t c,size_t bias,U m,U n,U k,U flags,bool native=false,U variant=0){

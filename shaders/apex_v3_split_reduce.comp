@@ -1,0 +1,18 @@
+#version 450
+// Sums p.k split-K partial slices of an m x n result (vec4 granularity) and
+// applies the optional bias once. Slices are summed in a fixed order so the
+// result is deterministic for a given split count.
+layout(local_size_x=64) in;
+layout(std430,set=0,binding=0) readonly buffer A{vec4 a[];};
+layout(std430,set=0,binding=2) writeonly buffer C{vec4 c[];};
+layout(std430,set=0,binding=3) readonly buffer D{vec4 d[];};
+layout(push_constant) uniform Params{uint m,n,k,flags;}p;
+void main(){
+ uint count=p.m*p.n/4u,cols=p.n/4u;
+ for(uint i=gl_GlobalInvocationID.x;i<count;i+=gl_NumWorkGroups.x*64u){
+  vec4 s=a[i];
+  for(uint slice=1u;slice<p.k;++slice)s+=a[slice*count+i];
+  if((p.flags&4u)!=0u)s+=d[i%cols];
+  c[i]=s;
+ }
+}

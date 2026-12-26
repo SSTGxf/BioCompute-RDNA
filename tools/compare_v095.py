@@ -1,4 +1,4 @@
-"""Matched native training evidence for v0.9.5 and v0.9.6; requires local Vulkan hardware/builds."""
+"""Matched native training evidence for v0.9.5, v0.9.6 and v0.9.7 (Apex V3); requires local Vulkan hardware/builds."""
 import argparse
 import hashlib
 import json
@@ -36,6 +36,7 @@ def main():
     p.add_argument("--initial",default="")
     p.add_argument("--repeats",type=int,default=1)
     p.add_argument("--v22-experiment",choices=("backward","checkpoint","both","deep","graph","full","tuned"),help="Compare V2.2 switches against V2.1 fast path, using the same build and precision")
+    p.add_argument("--v3-experiment",choices=("gemm","full","tuned"),help="Apex V3 candidate against the V2.2 full FP32 control (deep, graph replay, async checkpoint). gemm = V3 kernels only; full = plus whole-step graph; tuned = full plus correctness-gated autotuning (cold tuning included in timing)")
     p.add_argument("--v22-control",choices=("v21","initial"),default="v21",help="Initial = previously tested V2.2 backward fusion and async checkpoint; no deep/graph")
     p.add_argument("--min-runtime-tps",type=float,default=None,help="Optional candidate end-to-end target; requires operator-attested stock FP32 test")
     p.add_argument("--stock-attested",action="store_true",help="Operator attests factory clocks and power limit; not independently verified")
@@ -52,13 +53,17 @@ def main():
         cfg.fast_path=True;cfg.v22=a.v22_experiment!='checkpoint';cfg.async_checkpoint=a.v22_experiment in ('checkpoint','both','full','tuned');cfg.deep_v22=a.v22_experiment in ('deep','graph','full','tuned');cfg.graph_replay=a.v22_experiment in ('graph','full')
         if cfg.graph_replay:cfg.autotune=False
         if a.v22_experiment=='tuned':cfg.autotune=True
+    if a.v3_experiment:
+        if a.v22_experiment or a.control_build or a.matrix_experiment or cfg.rdna4 or cfg.matrix or cfg.mixed:p.error("V3 experiment uses the same build, FP32 and the non-RDNA4 profile, and excludes V2.2 experiments")
+        if cfg.accumulation!=1 and a.v3_experiment!="gemm":p.error("Whole-step V3 experiments require accumulation 1")
+        cfg.fast_path=True;cfg.v22=True;cfg.deep_v22=True;cfg.async_checkpoint=True;cfg.graph_replay=True;cfg.recompute=False;cfg.autotune=False
     if a.v22_control!="v21" and not a.v22_experiment:p.error("V2.2 control requires V2.2 experiment")
-    if a.min_runtime_tps is not None and (not a.stock_attested or not a.v22_experiment or cfg.mixed or not math.isfinite(a.min_runtime_tps) or a.min_runtime_tps<=0):p.error("Performance gate requires a positive target and stock-attested V2.2 FP32 experiment")
+    if a.min_runtime_tps is not None and (not a.stock_attested or not (a.v22_experiment or a.v3_experiment) or cfg.mixed or not math.isfinite(a.min_runtime_tps) or a.min_runtime_tps<=0):p.error("Performance gate requires a positive target and stock-attested V2.2 FP32 experiment")
     cfg.validate()
     if cfg.matrix!=a.matrix_experiment or (a.matrix_experiment and a.control_build):p.error("Matrix experiment requires matrix settings, explicit flag and same-build control")
     out=a.out.resolve();out.mkdir(parents=True,exist_ok=False)
     evidence={"settings":asdict(cfg),"train_sha256":sha(a.train),"val_sha256":sha(a.val),
-              "initial_sha256":sha(a.initial) if a.initial else None,"stock_attested":a.stock_attested,"v22_experiment":a.v22_experiment,"v22_control":a.v22_control,"min_runtime_tps":a.min_runtime_tps,"runs":[]}
+              "initial_sha256":sha(a.initial) if a.initial else None,"stock_attested":a.stock_attested,"v22_experiment":a.v22_experiment,"v3_experiment":a.v3_experiment,"v22_control":a.v22_control,"min_runtime_tps":a.min_runtime_tps,"runs":[]}
     report=out/"comparison.json"
     def save():report.write_text(json.dumps(evidence,indent=2),encoding="utf-8")
     def run(label,build,fast,old=False):
@@ -69,6 +74,9 @@ def main():
         s.graph_replay=cfg.graph_replay and fast
         if not fast and a.v22_control=='initial':s.v22=True;s.async_checkpoint=True
         if not fast and a.v22_experiment=='tuned':s.autotune=False
+        if a.v3_experiment:
+            s.fast_path=True;s.v22=True;s.deep_v22=True;s.async_checkpoint=True;s.graph_replay=True
+            s.apex_v3=fast;s.whole_step=fast and a.v3_experiment in ("full","tuned");s.autotune=fast and a.v3_experiment=="tuned"
         s.fused_qkv=cfg.fused_qkv and s.fast_path
         s.rdna4=cfg.rdna4 and fast
         s.matrix=cfg.matrix and fast
@@ -77,17 +85,19 @@ def main():
         if old and s.native_half:raise ValueError("v0.9.4.1 has no native-half training path")
         # Cache warmth and profiling must not differ across the A/B test.
         s.cache_file=""
+        # Tuned V3 runs tune cold in their own fresh cache, so tuning cost is inside the timing.
+        if a.v3_experiment=="tuned" and fast:s.cache_file=str(out/(label+"-tuning-cache.bin"))
         checkpoint=out/(label+".bin");options=out/(label+".opts")
         cmd=train_command(s,a.train,a.val,checkpoint,options,initial=a.initial)
         if old:
             options.write_text("".join(line for line in options.read_text().splitlines(keepends=True)
-                                       if not line.startswith(("fast_path=","profile_gpu=","fused_qkv=","native_half=","rdna4=","matrix=","matrix_wave=","v22=","async_checkpoint=","deep_v22=","graph_replay=","profile_kernels=","dynamic_scale="))),encoding="utf-8")
+                                       if not line.startswith(("fast_path=","profile_gpu=","fused_qkv=","native_half=","rdna4=","matrix=","matrix_wave=","v22=","async_checkpoint=","deep_v22=","graph_replay=","profile_kernels=","dynamic_scale=","apex_v3=","whole_step="))),encoding="utf-8")
         start=time.perf_counter()
         with (out/(label+".log")).open("w",encoding="utf-8") as log:
             result=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT)
         wall=time.perf_counter()-start
         log=(out/(label+".log")).read_text(encoding="utf-8",errors="replace")
-        record={"label":label,"build":str(build.resolve()),"fast_path":s.fast_path,"candidate":fast,"v22":s.v22,"async_checkpoint":s.async_checkpoint,"deep_v22":s.deep_v22,"graph_replay":s.graph_replay,"autotune":s.autotune,"process_wall_s":wall,"return_code":result.returncode}
+        record={"label":label,"build":str(build.resolve()),"fast_path":s.fast_path,"candidate":fast,"v22":s.v22,"async_checkpoint":s.async_checkpoint,"deep_v22":s.deep_v22,"graph_replay":s.graph_replay,"autotune":s.autotune,"apex_v3":s.apex_v3,"whole_step":s.whole_step,"process_wall_s":wall,"return_code":result.returncode}
         evidence["runs"].append(record);save()
         if result.returncode or not re.search(r"^PASS\s*$",log,re.M):raise RuntimeError(label+" failed; see log")
         with checkpoint.open("rb") as f:header=f.read(56)
@@ -98,7 +108,7 @@ def main():
                       training_wall_s=field(log,"training_wall_seconds",True),
                       runtime_reported_wall_s=field(log,"training_wall_seconds_including_validation",True),
                       precision_fallback="precision_fallback=fp32" in log,native_half_active=field(log,"native_half_active",True),matrix_active=field(log,"matrix_active",True),matrix_calls=field(log,"matrix_calls",True),matrix_shape_fallbacks=field(log,"matrix_shape_fallbacks",True))
-        for key in ("profile_batch_s","profile_forward_s","profile_backward_s","profile_optimizer_s","profile_checkpoint_s","profile_sync_submissions","end_to_end_tokens_per_second","qkv_backward_calls","async_snapshots","checkpoint_snapshot_s","checkpoint_disk_s","checkpoint_wait_s","graph_records","graph_replays","activation_aliases","direct_snapshots","small_uploads","loss_scale","loss_scale_retries"):
+        for key in ("profile_batch_s","profile_forward_s","profile_backward_s","profile_optimizer_s","profile_checkpoint_s","profile_sync_submissions","end_to_end_tokens_per_second","qkv_backward_calls","async_snapshots","checkpoint_snapshot_s","checkpoint_disk_s","checkpoint_wait_s","graph_records","graph_replays","activation_aliases","direct_snapshots","small_uploads","loss_scale","loss_scale_retries","apex_v3_calls","fused_steps","profile_fused_step_s"):
             record[key]=field(log,key,True)
         save();return record
     pairs=[]
@@ -118,6 +128,9 @@ def main():
         evidence["validation_gate"] &= all((not r["v22"] or (r["qkv_backward_calls"] or 0)>0) and (not r["async_checkpoint"] or (r["async_snapshots"] or 0)>0) for r in evidence["runs"] if r["candidate"])
     if a.v22_experiment:
         evidence["validation_gate"] &= all((not r["deep_v22"] or (r["small_uploads"] or 0)>0) and (not r["graph_replay"] or ((r["graph_records"] or 0)>0 and (a.steps<3 or (r["graph_replays"] or 0)>0))) for r in evidence["runs"] if r["candidate"])
+    if a.v3_experiment:
+        # The candidate must actually have run V3 GEMMs (and the fused step when requested); a silent fallback fails the gate.
+        evidence["validation_gate"] &= all((r["apex_v3_calls"] or 0)>0 and (not r["whole_step"] or (r["fused_steps"] or 0)>0) and (r["graph_records"] or 0)>0 for r in evidence["runs"] if r["candidate"])
     evidence["performance_gate"]=None if a.min_runtime_tps is None else all((r["end_to_end_tokens_per_second"] or 0)>=a.min_runtime_tps for r in evidence["runs"] if r["candidate"])
     if a.matrix_experiment:
         evidence["validation_gate"] &= all(r["matrix_active"]==1 and (r["matrix_calls"] or 0)>0 for r in evidence["runs"] if r["fast_path"])

@@ -4,7 +4,7 @@
 #include <memory>
 struct NumericError:std::runtime_error{using std::runtime_error::runtime_error;};
 struct Options {
-    U accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; bool pooled=true,optimized=true,recompute=false,autotune=false,mixed=false,fastPath=false,profileGpu=false,fusedQkv=false,nativeHalf=false,rdna4=false,matrix=false,v22=false,asyncCheckpoint=false,deepV22=false,graphReplay=false,profileKernels=false,dynamicScale=false; U matrixWave=32; uint64_t budget=0; std::string initial,stop,cache;
+    U accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; bool pooled=true,optimized=true,recompute=false,autotune=false,mixed=false,fastPath=false,profileGpu=false,fusedQkv=false,nativeHalf=false,rdna4=false,matrix=false,v22=false,asyncCheckpoint=false,deepV22=false,graphReplay=false,profileKernels=false,dynamicScale=false,apexV3=false,wholeStep=false; U matrixWave=32; uint64_t budget=0; std::string initial,stop,cache;
 };
 struct Param {
     size_t w,next,g,state; U count; std::string name; size_t acc=0,accNext=0;
@@ -14,7 +14,7 @@ struct Layer {
     size_t x,n1,a1,Q,K,V,P,PD,C,R,n2,a2,Z,H,out;
 };
 struct Runtime {
-    Engine e; U B,T,D,A,L,V,R,H,P; float drop,lr; size_t dummy,halfA=0,halfB=0,qkvWeight=0,qkvOutput=0,matrixScratch=0,stepControl=0,splitScratch=0;bool nativeHalfActive=false,matrixActive=false;uint64_t matrixCalls=0,matrixFallbacks=0,qkvBackwardCalls=0;bool v22Gemm=false,v22Ping=false;U splitElements=0;std::future<double> checkpointWriter;double checkpointDiskSeconds=0,checkpointSnapshotSeconds=0,checkpointWaitSeconds=0;uint64_t asyncSnapshots=0,activationAliases=0,directSnapshots=0,scaleRetries=0;size_t directStage=0;bool directStageAttempted=false;float lossScale=1;U scaleGood=0;
+    Engine e; U B,T,D,A,L,V,R,H,P; float drop,lr; size_t dummy,halfA=0,halfB=0,qkvWeight=0,qkvOutput=0,matrixScratch=0,stepControl=0,splitScratch=0;bool nativeHalfActive=false,matrixActive=false;uint64_t matrixCalls=0,matrixFallbacks=0,qkvBackwardCalls=0;bool v22Gemm=false,v22Ping=false;U splitElements=0;U v3Count=0;bool v3Active=false;size_t v3ScratchBuf=0,optControl=0;uint64_t v3ScratchElements=0,v3Calls=0,fusedSteps=0;std::future<double> checkpointWriter;double checkpointDiskSeconds=0,checkpointSnapshotSeconds=0,checkpointWaitSeconds=0;uint64_t asyncSnapshots=0,activationAliases=0,directSnapshots=0,scaleRetries=0;size_t directStage=0;bool directStageAttempted=false;float lossScale=1;U scaleGood=0;
     std::vector<Param> params; std::vector<Layer> layers;
     size_t emb,pos,fg,fb,X,N,F,logits,losses,tokens,targets;
     size_t scores,tmp,project,ff,dx0,dx1,dy,dz,dh,dn,dr,go,dc,dq,dk,dv,dp,ddp,ds,s1,s2,dhead,dembed,norms,clip,scaled;
@@ -51,7 +51,7 @@ struct Runtime {
             char buf[8192];while(in.read(buf,sizeof(buf))||in.gcount())for(std::streamsize i=0;i<in.gcount();++i){hash^=static_cast<unsigned char>(buf[i]);hash*=1099511628211ull;}
             if(!in.eof())return;
         }
-        tuneIdentity=std::string(options.v22?"apex-v22-1:":options.rdna4?"apex-v21-rdna4-1:":"apex-v21-1:")+e.tuningIdentity()+":"+std::to_string(hash);
+        tuneIdentity=std::string(options.apexV3?"apex-v3-1:":options.v22?"apex-v22-1:":options.rdna4?"apex-v21-rdna4-1:":"apex-v21-1:")+e.tuningIdentity()+":"+std::to_string(hash);
         std::ifstream in(options.cache+".winners");std::string header;if(!std::getline(in,header)||header!=tuneIdentity)return;
         std::array<U,4> key;int candidate;
         for(U i=0;i<4096&&in>>key[0]>>key[1]>>key[2]>>key[3]>>candidate;++i)cachedWinners[key]=candidate;
@@ -82,6 +82,24 @@ struct Runtime {
         }
         std::cout<<"matrix_self_test=PASS layouts=4\n";
     }
+    // Apex V3 candidates offered to the autotuner for one GEMM shape.
+    std::vector<int> v3Candidates(U m,U n,U k,U flags)const{
+        std::vector<int> ids;if(!v3Active||!Engine::v3Aligned(m,n,k,flags))return ids;
+        for(U c=0;c<Engine::kV3Configs;++c){if(!e.hasV3(c))continue;auto sh=Engine::v3Shape(c);
+            if(sh.split>1&&(!v3ScratchBuf||k<64||e.v3Scratch(c,m,n)>v3ScratchElements))continue;ids.push_back(200+int(c));}
+        return ids;
+    }
+    // Untuned V3 choice: the largest tile that still yields at least two workgroups per
+    // 5700 XT CU pair (40 CUs), split-K for deep reductions with few output tiles.
+    int defaultKernel(U m,U n,U k,U flags)const{
+        if(!v3Active||!Engine::v3Aligned(m,n,k,flags))return options.optimized?1:0;
+        auto tiles=[&](U bm,U bn){return uint64_t((m+bm-1)/bm)*((n+bn-1)/bn);};
+        if(k>=2048&&tiles(64,64)<80&&v3ScratchBuf&&e.v3Scratch(5,m,n)<=v3ScratchElements)return 205;
+        if(tiles(128,128)>=40&&e.hasV3(3))return 203;
+        if(tiles(128,64)>=40&&e.hasV3(1))return 201;
+        if(tiles(64,64)>=20||!e.hasV3(4))return 200;
+        return 204;
+    }
     void mm(size_t a,size_t b,size_t c,U m,U n,U k,U flags=0,size_t bias=0){
         size_t d=(flags&4)?bias:dummy;
         if(options.mixed){auto pa=packed(a,halfA,m*k),pb=packed(b,halfB,k*n);
@@ -97,6 +115,7 @@ struct Runtime {
             else if(id==100)e.dispatch(138,{a,b,c,d},{m,n,k,flags},(n+31)/32,(m+63)/64);
             else if(id==101||id==102)e.dispatch(id==101?144:145,{a,b,c,d},{m,n,k,flags},(n+63)/64,id==101?(m+31)/32:(m+63)/64);
             else if(id==103)e.dispatch(149,{a,b,c,d},{m,n,k,flags},(n+63)/64,(m+31)/32);
+            else if(id>=200&&id<200+int(Engine::kV3Configs)){e.v3Gemm(a,b,c,d,m,n,k,flags,U(id-200),v3ScratchBuf);++v3Calls;}
             else if(id==104){req(uint64_t(m)*n<=splitElements,"Split-K scratch range");e.dispatch(150,{a,b,splitScratch,dummy},{m,n,k,flags&3},(n+63)/64,4*((m+31)/32));e.barrier();e.dispatch(151,{splitScratch,dummy,c,d},{m,n,0,flags},e.v2Groups(uint64_t(m)*n));}
             else e.apexGemm(a,b,c,d,m,n,k,(flags&4)?2u:0u,U(id-2),0);
         };
@@ -109,6 +128,7 @@ struct Runtime {
             if(options.fastPath&&n%4==0&&((flags&1)?m%4==0:k%4==0)&&((flags&2)?k%4==0:true)){ids.push_back(100);if(v22Gemm){ids.push_back(101);ids.push_back(102);if(v22Ping)ids.push_back(103);if(splitScratch&&k>=64&&uint64_t(m)*n<=splitElements)ids.push_back(104);}}
             if(!(flags&3)&&n%4==0&&k%4==0)for(U id:options.rdna4?std::vector<U>{0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34}:std::vector<U>{0,8,16,18,26,34})
                 if(e.loadApex(shaderDir,id,0))ids.push_back(int(id)+2);
+            for(int id:v3Candidates(m,n,k,flags))ids.push_back(id);
             Vec reference;double best=std::numeric_limits<double>::infinity();int winner=0;
             auto validAgainst=[&](const Vec& data){if(data.size()!=reference.size())return false;for(size_t j=0;j<data.size();++j)if(!std::isfinite(data[j])||!std::isfinite(reference[j])||std::abs(data[j]-reference[j])>.002f+.001f*std::abs(reference[j]))return false;return true;};
             auto cached=cachedWinners.find(key);
@@ -129,7 +149,7 @@ struct Runtime {
             selected[key]=winner;std::cout<<"runtime_tune="<<m<<"x"<<n<<"x"<<k<<" flags="<<flags<<" candidate="<<winner<<" measured_ms="<<best<<std::endl;
             e.begin();
         }
-        emit(options.autotune?selected.at(key):(options.optimized?1:0));e.barrier();
+        emit(options.autotune?selected.at(key):defaultKernel(m,n,k,flags));e.barrier();
     }
     void norm(size_t a,size_t n,size_t out,size_t gamma,size_t beta){
         e.neural(a,a,n,R,D,1);e.barrier();op(0,n,w(gamma),out,w(beta),R,D,0,R);
@@ -182,6 +202,15 @@ struct Runtime {
         if(options.v22){e.loadExtra(dir,142,"apex_v22_norm_grad.spv");e.loadExtra(dir,143,"apex_v22_qkv_join.spv");v22Gemm=e.supportsV22Gemm();if(v22Gemm){e.loadExtra(dir,144,"apex_v22_gemm32x64.spv");e.loadExtra(dir,145,"apex_v22_gemm64x64.spv");}}
         if(options.deepV22){e.loadExtra(dir,146,"apex_v22_softmax_dropout.spv");e.loadExtra(dir,147,"apex_v22_bias_grad.spv");e.loadExtra(dir,148,"apex_v22_attention_value.spv");stepControl=tensor(2);e.upload(stepControl,Vec{0,drop});}
         if(options.deepV22&&options.autotune&&v22Gemm){v22Ping=e.supportsV22Ping();if(v22Ping)e.loadExtra(dir,149,"apex_v22_gemm_ping.spv");splitElements=U(std::min<uint64_t>({uint64_t(largest),1048576ull,e.maxStorageBytes()/16}));if(splitElements){splitScratch=tensor(size_t(splitElements)*4);e.loadExtra(dir,150,"apex_v22_gemm_split.spv");e.loadExtra(dir,151,"apex_v22_split_reduce.spv");}}
+        if(options.apexV3){
+            v3Count=e.loadV3(dir);v3Active=v3Count>0;
+            if(v3Active){v3ScratchElements=std::min<uint64_t>(uint64_t(largest)*4,uint64_t(4)*1048576);v3ScratchElements=std::min<uint64_t>(v3ScratchElements,e.maxStorageBytes()/4);v3ScratchBuf=tensor(size_t(v3ScratchElements));}
+            std::cout<<"apex_v3_active="<<v3Active<<" v3_configurations="<<v3Count<<" v3_scratch_elements="<<v3ScratchElements<<"\n";
+        }
+        if(options.wholeStep){
+            req(e.supportsControlBuffer(),"Whole-step graph requires five storage-buffer bindings");
+            optControl=tensor(8);e.upload(optControl,Vec(8,0.f));e.setControlBuffer(optControl);e.loadExtra(dir,160,"apex_v3_optimizer.spv");
+        }
         loadWinners();
         if(options.fusedQkv||options.v22){qkvWeight=tensor(size_t(3)*D*D);qkvOutput=tensor(size_t(3)*R*D);}
         emb=weight("token_emb.weight",V*D);pos=weight("pos_emb.weight",T*D);
@@ -238,9 +267,41 @@ struct Runtime {
             else{mask(ff,tmp,R*D,key(step,i,3));add(x.R,tmp,x.out,R,D);}
         if(propagate&&i+1<L&&x.out!=layers[i+1].x)copy(x.out,layers[i+1].x);if(own)e.submit();
     }
+    bool graphReady()const{return options.graphReplay&&(!options.autotune||tuningWarm);}
+    bool fusedReady()const{return options.wholeStep&&(!options.autotune||tuningWarm);}
+    // Graph identity: master-weight parity (weights alternate between two buffers) and kind.
+    uint64_t graphKey(U kind)const{return (uint64_t(params.at(emb).w)<<2)|kind;}
+    // Norm partials, GPU clip coefficient and AdamW for every parameter, recorded into
+    // the current command buffer. The coefficient poisons itself on any nonfinite loss
+    // or norm, and AdamW then leaves weights and moments unchanged.
+    void optimizerBody(){
+        U offset=0,one=0;float unit=1.f;std::memcpy(&one,&unit,4);
+        for(const auto& p:params){U groups=normGroups(p);e.dispatch(133,{p.g,dummy,norms,dummy},{p.count,one,offset,20u},groups);offset+=groups;}
+        computeBarrier();req(offset==normPartialCount,"Gradient partial count mismatch");
+        e.dispatch(160,{norms,losses,clip,dummy},{normPartialCount,R,0,1u},1);computeBarrier();
+        for(const auto& p:params)e.dispatch(160,{p.w,p.g,p.next,p.state},{p.count,0,0,2u},e.v2Groups(p.count));
+        computeBarrier();
+    }
+    // One submission per training step: forward, backward and optimizer, then one readback
+    // of the per-row losses and clip coefficient. Returns the mean loss.
+    double fusedStep(U serial,U step){
+        lr=scheduled(step);Vec control{lr,options.decay,float(step),options.clip,0,0,0,0};
+        e.uploadSmallAsync({{optControl,&control}});
+        Vec stepCtl{float(serial),drop};e.uploadSmallAsync({{stepControl,&stepCtl}});
+        auto body=[&]{forwardBody(serial,true);backwardBody(serial,true);optimizerBody();};
+        if(options.graphReplay)e.runGraph(graphKey(2),body);else{e.begin();body();e.submit();}
+        double sum=0;float coef=0;bool finite=true;U part=0;
+        e.downloadSequenceBytes({losses,optControl},[&](const void* bytes,size_t n){
+            if(part++==0){req(n==size_t(R)*4,"Loss readback size");Vec v(R);std::memcpy(v.data(),bytes,n);for(float x:v){if(!std::isfinite(x))finite=false;sum+=x;}}
+            else{req(n==32,"Control readback size");std::memcpy(&coef,static_cast<const char*>(bytes)+16,4);}});
+        if(!finite)throw NumericError("Nonfinite loss");
+        if(!std::isfinite(coef)||coef<=0)throw NumericError("Nonfinite gradient norm");
+        for(auto& p:params)std::swap(p.w,p.next);
+        packedValid.clear();++fusedSteps;return sum/R;
+    }
     void forward(U step){
         if(options.deepV22){Vec control{float(step),drop};e.uploadSmallAsync({{stepControl,&control}});}
-        if(options.graphReplay){e.runGraph(uint64_t(w(emb))*2,[&]{forwardBody(step,true);});return;}
+        if(graphReady()){e.runGraph(graphKey(0),[&]{forwardBody(step,true);});return;}
         forwardBody(step,false);
     }
     void forwardBody(U step,bool graph){
@@ -255,7 +316,7 @@ struct Runtime {
     }
     void biasGrad(size_t grad,size_t param,U width){if(options.deepV22){e.dispatch(147,{grad,dummy,g(param),dummy},{R,width,0,0},(width+15)/16);computeBarrier();}else{e.training(grad,dummy,g(param),dummy,R,width,0,3);e.barrier();}}
     void backward(U step){
-        if(options.graphReplay)e.runGraph(uint64_t(w(emb))*2+1,[&]{backwardBody(step,true);});else backwardBody(step,false);
+        if(graphReady())e.runGraph(graphKey(1),[&]{backwardBody(step,true);});else backwardBody(step,false);
         if(options.v22)qkvBackwardCalls+=L;
     }
     void backwardBody(U step,bool graph){
@@ -414,8 +475,8 @@ static Options readOptions(const char* path){
     Options o;std::ifstream f(path);req(bool(f),"Options open");std::string line;std::map<std::string,bool> seen;
     while(std::getline(f,line)){if(line.empty()||line[0]=='#')continue;auto at=line.find('=');req(at!=std::string::npos,"Options syntax");auto k=line.substr(0,at),v=line.substr(at+1);req(!seen[k],"Duplicate option");seen[k]=true;
         auto u=[&](U max){return parse(v.c_str(),max);};auto fl=[&](){size_t end=0;float x=std::stof(v,&end);req(end==v.size()&&std::isfinite(x),"Invalid option number");return x;};
-        if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="fast_path")o.fastPath=u(1);else if(k=="profile_gpu")o.profileGpu=u(1);else if(k=="fused_qkv")o.fusedQkv=u(1);else if(k=="native_half")o.nativeHalf=u(1);else if(k=="rdna4")o.rdna4=u(1);else if(k=="matrix")o.matrix=u(1);else if(k=="matrix_wave")o.matrixWave=u(64);else if(k=="v22")o.v22=u(1);else if(k=="async_checkpoint")o.asyncCheckpoint=u(1);else if(k=="deep_v22")o.deepV22=u(1);else if(k=="graph_replay")o.graphReplay=u(1);else if(k=="profile_kernels")o.profileKernels=u(1);else if(k=="dynamic_scale")o.dynamicScale=u(1);else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else if(k=="cache_file")o.cache=v;else throw std::runtime_error("Unknown option: "+k);
-    }req(o.accumulation&&o.warmup<=o.schedule&&o.minLR>=0&&o.decay>=0&&o.decay<=1&&o.clip>0&&!(o.mixed&&o.autotune)&&(!o.nativeHalf||o.mixed)&&(!o.fusedQkv||o.fastPath)&&(!o.rdna4||o.fastPath)&&(!o.matrix||(o.rdna4&&o.mixed&&!o.nativeHalf))&&(o.matrixWave==32||o.matrixWave==64)&&(!o.v22||(o.fastPath&&!o.rdna4))&&(!o.asyncCheckpoint||o.fastPath)&&(!o.deepV22||o.v22)&&(!o.graphReplay||(o.deepV22&&!o.mixed&&!o.autotune&&!o.recompute&&!o.profileGpu&&!o.profileKernels))&&(!o.profileKernels||!o.autotune)&&(!o.dynamicScale||(o.v22&&o.mixed&&!o.graphReplay)),"Invalid options");return o;
+        if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="fast_path")o.fastPath=u(1);else if(k=="profile_gpu")o.profileGpu=u(1);else if(k=="fused_qkv")o.fusedQkv=u(1);else if(k=="native_half")o.nativeHalf=u(1);else if(k=="rdna4")o.rdna4=u(1);else if(k=="matrix")o.matrix=u(1);else if(k=="matrix_wave")o.matrixWave=u(64);else if(k=="v22")o.v22=u(1);else if(k=="async_checkpoint")o.asyncCheckpoint=u(1);else if(k=="deep_v22")o.deepV22=u(1);else if(k=="graph_replay")o.graphReplay=u(1);else if(k=="profile_kernels")o.profileKernels=u(1);else if(k=="dynamic_scale")o.dynamicScale=u(1);else if(k=="apex_v3")o.apexV3=u(1);else if(k=="whole_step")o.wholeStep=u(1);else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else if(k=="cache_file")o.cache=v;else throw std::runtime_error("Unknown option: "+k);
+    }req(o.accumulation&&o.warmup<=o.schedule&&o.minLR>=0&&o.decay>=0&&o.decay<=1&&o.clip>0&&!(o.mixed&&o.autotune)&&(!o.nativeHalf||o.mixed)&&(!o.fusedQkv||o.fastPath)&&(!o.rdna4||o.fastPath)&&(!o.matrix||(o.rdna4&&o.mixed&&!o.nativeHalf))&&(o.matrixWave==32||o.matrixWave==64)&&(!o.v22||(o.fastPath&&!o.rdna4))&&(!o.asyncCheckpoint||o.fastPath)&&(!o.deepV22||o.v22)&&(!o.graphReplay||(o.deepV22&&!o.mixed&&(!o.autotune||o.apexV3)&&!o.recompute&&!o.profileGpu&&!o.profileKernels))&&(!o.apexV3||(o.deepV22&&!o.mixed&&!o.rdna4))&&(!o.wholeStep||(o.apexV3&&o.accumulation==1&&!o.dynamicScale&&!o.recompute&&!o.profileKernels&&!o.profileGpu))&&(!o.profileKernels||!o.autotune)&&(!o.dynamicScale||(o.v22&&o.mixed&&!o.graphReplay)),"Invalid options");return o;
 }
 int main(int argc,char** argv){try{
     Options opt;if(argc>=14&&std::string(argv[argc-2])=="--options"){opt=readOptions(argv[argc-1]);argc-=2;}
@@ -444,24 +505,26 @@ int main(int argc,char** argv){try{
     r.e.setGpuProfiling(opt.profileGpu&&!opt.autotune);r.e.setKernelProfiling(opt.profileKernels);
     auto start=Clock::now();double initial=0;
     const auto initialSubmissions=r.e.submissionCount();const auto initialSyncMs=r.e.submissionWallMs();
-    double batchSeconds=0,forwardSeconds=0,backwardSeconds=0,lossSeconds=0,optimizerSeconds=0,checkpointSeconds=0,validationSeconds=0,finalForwardSeconds=0;
+    double fusedSeconds=0,batchSeconds=0,forwardSeconds=0,backwardSeconds=0,lossSeconds=0,optimizerSeconds=0,checkpointSeconds=0,validationSeconds=0,finalForwardSeconds=0;
     auto charge=[](double& dst,Clock::time_point t){dst+=std::chrono::duration<double>(Clock::now()-t).count();};
-    std::cout<<"fast_path="<<opt.fastPath<<" grouped_layers="<<r.batchLayers()<<" apex_v22="<<opt.v22<<" v22_gemm_candidates="<<r.v22Gemm<<" async_checkpoint="<<opt.asyncCheckpoint<<" deep_v22="<<opt.deepV22<<" graph_replay="<<opt.graphReplay<<"\n";
+    std::cout<<"fast_path="<<opt.fastPath<<" grouped_layers="<<r.batchLayers()<<" apex_v22="<<opt.v22<<" apex_v3="<<r.v3Active<<" whole_step="<<opt.wholeStep<<" v22_gemm_candidates="<<r.v22Gemm<<" async_checkpoint="<<opt.asyncCheckpoint<<" deep_v22="<<opt.deepV22<<" graph_replay="<<opt.graphReplay<<"\n";
     U completed=startStep;
     for(U step=startStep;step<steps;++step){
         r.checkWriter(false);
         double loss=0;
         for(;;){
             try{
-                auto tick=Clock::now();r.clearAccum();charge(optimizerSeconds,tick);loss=0;for(U micro=0;micro<opt.accumulation;++micro){
+                auto tick=Clock::now();r.clearAccum();charge(optimizerSeconds,tick);loss=0;bool fused=false;for(U micro=0;micro<opt.accumulation;++micro){
                     U serial=step*opt.accumulation+micro;
                     tick=Clock::now();if(dataMode)selectBatch(r,train,42u+serial*0x9e3779b9u);charge(batchSeconds,tick);
+                    if(r.fusedReady()){tick=Clock::now();loss=r.fusedStep(serial,step+1);charge(fusedSeconds,tick);fused=true;break;}
                     tick=Clock::now();r.forward(serial);charge(forwardSeconds,tick);
                     tick=Clock::now();r.backward(serial);charge(backwardSeconds,tick);
                     tick=Clock::now();loss+=r.readLoss()/opt.accumulation;charge(lossSeconds,tick);
                     tick=Clock::now();r.accumulate();charge(optimizerSeconds,tick);
                 }
                 if(step==startStep&&evidence.is_open())r.save(evidence,true);
+                if(fused)break;
                 tick=Clock::now();r.update(step+1);charge(optimizerSeconds,tick);break;
             }catch(const NumericError& ex){
                 if(!r.options.mixed||evidence.is_open())throw;
@@ -489,6 +552,9 @@ int main(int argc,char** argv){try{
     r.e.savePipelineCache();r.saveWinners();
     const double totalSeconds=std::chrono::duration<double>(Clock::now()-start).count();
     std::cout<<"training_wall_seconds_including_validation="<<totalSeconds<<" end_to_end_tokens_per_second="<<trainedTokens/std::max(.000001,totalSeconds)<<"\n";
-    std::cout<<"profile_batch_s="<<batchSeconds<<" profile_forward_s="<<forwardSeconds<<" profile_backward_s="<<backwardSeconds<<" profile_loss_s="<<lossSeconds<<" profile_optimizer_s="<<optimizerSeconds<<" profile_checkpoint_s="<<checkpointSeconds<<" profile_validation_s="<<validationSeconds<<" profile_final_forward_s="<<finalForwardSeconds<<" profile_sync_submissions="<<r.e.submissionCount()-initialSubmissions<<" profile_sync_wall_ms="<<r.e.submissionWallMs()-initialSyncMs<<" profile_gpu_samples="<<r.e.gpuSampleCount()<<" profile_gpu_ms="<<r.e.gpuElapsedMs()<<" descriptor_hits="<<r.e.descriptorHitCount()<<" descriptor_allocations="<<r.e.descriptorAllocationCount()<<" matrix_calls="<<r.matrixCalls<<" matrix_shape_fallbacks="<<r.matrixFallbacks<<" qkv_backward_calls="<<r.qkvBackwardCalls<<" async_snapshots="<<r.asyncSnapshots<<" checkpoint_snapshot_s="<<r.checkpointSnapshotSeconds<<" checkpoint_disk_s="<<r.checkpointDiskSeconds<<" checkpoint_wait_s="<<r.checkpointWaitSeconds<<" graph_records="<<r.e.graphRecordCount()<<" graph_replays="<<r.e.graphReplayCount()<<" activation_aliases="<<r.activationAliases<<" direct_snapshots="<<r.directSnapshots<<" small_uploads="<<r.e.smallUploadCount()<<" loss_scale="<<r.lossScale<<" loss_scale_retries="<<r.scaleRetries<<"\n";
-    r.e.kernelReport();r.e.memoryReport();std::cout<<"PASS\n";return 0;
+    std::cout<<"profile_batch_s="<<batchSeconds<<" profile_forward_s="<<forwardSeconds<<" profile_backward_s="<<backwardSeconds<<" profile_loss_s="<<lossSeconds<<" profile_optimizer_s="<<optimizerSeconds<<" profile_checkpoint_s="<<checkpointSeconds<<" profile_validation_s="<<validationSeconds<<" profile_final_forward_s="<<finalForwardSeconds<<" profile_sync_submissions="<<r.e.submissionCount()-initialSubmissions<<" profile_sync_wall_ms="<<r.e.submissionWallMs()-initialSyncMs<<" profile_gpu_samples="<<r.e.gpuSampleCount()<<" profile_gpu_ms="<<r.e.gpuElapsedMs()<<" descriptor_hits="<<r.e.descriptorHitCount()<<" descriptor_allocations="<<r.e.descriptorAllocationCount()<<" matrix_calls="<<r.matrixCalls<<" matrix_shape_fallbacks="<<r.matrixFallbacks<<" qkv_backward_calls="<<r.qkvBackwardCalls<<" async_snapshots="<<r.asyncSnapshots<<" checkpoint_snapshot_s="<<r.checkpointSnapshotSeconds<<" checkpoint_disk_s="<<r.checkpointDiskSeconds<<" checkpoint_wait_s="<<r.checkpointWaitSeconds<<" graph_records="<<r.e.graphRecordCount()<<" graph_replays="<<r.e.graphReplayCount()<<" activation_aliases="<<r.activationAliases<<" direct_snapshots="<<r.directSnapshots<<" small_uploads="<<r.e.smallUploadCount()<<" loss_scale="<<r.lossScale<<" loss_scale_retries="<<r.scaleRetries<<" apex_v3_calls="<<r.v3Calls<<" fused_steps="<<r.fusedSteps<<" profile_fused_step_s="<<fusedSeconds<<"\n";
+    r.e.kernelReport();r.e.memoryReport();
+    // One machine-readable record for Catalyst's application-metric protocol.
+    std::cout<<"CATALYST_METRICS {\"end_to_end_tokens_per_second\":"<<trainedTokens/std::max(.000001,totalSeconds)<<",\"training_tokens\":"<<trainedTokens<<",\"training_wall_seconds\":"<<trainSeconds<<"}\n";
+    std::cout<<"PASS\n";return 0;
 }catch(const std::exception& ex){std::cerr<<ex.what()<<"\n";return 1;}}
