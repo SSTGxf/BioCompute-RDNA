@@ -19,7 +19,14 @@
 #include <vector>
 using U=uint32_t;
 using Vec=std::vector<float>;
-static void ck(VkResult r,const char* s){if(r!=VK_SUCCESS)throw std::runtime_error(std::string(s)+": "+std::to_string(r));}
+static void ck(VkResult r,const char* s){
+    if(r==VK_SUCCESS)return;
+    std::string msg=std::string(s)+": "+std::to_string(r);
+    // Apex Guard: actionable diagnostics for the two failures that need operator action.
+    if(r==VK_ERROR_DEVICE_LOST)msg+=" (VK_ERROR_DEVICE_LOST: the GPU hung or the driver reset it, e.g. a Windows TDR. Check temperatures and factory clocks; isolate with graph_replay=0, whole_step=0 or apex_v31=0)";
+    else if(r==VK_ERROR_OUT_OF_DEVICE_MEMORY||r==VK_ERROR_OUT_OF_HOST_MEMORY)msg+=" (out of memory: lower batch, set budget_mib, enable recompute=1 or close other GPU applications)";
+    throw std::runtime_error(msg);
+}
 static void req(bool b,const char* s){if(!b)throw std::runtime_error(s);}
 struct Buf{VkBuffer b{};VkDeviceMemory m{};VkDeviceSize size{};void* map{};U memoryType{};bool pooled{};};
 struct ArenaBlock{VkDeviceMemory memory{};VkDeviceSize size{},used{};U type{};};
@@ -30,10 +37,10 @@ class Engine{
     VkInstance instance{};VkDevice dev{};VkQueue queue{};VkPhysicalDeviceProperties prop{};
     VkPhysicalDeviceMemoryProperties mem{};VkCommandPool pool{};VkCommandBuffer cmd{};
     VkFence fence{};VkQueryPool query{},kernelQuery{};VkDescriptorSetLayout dsl{};VkPipelineLayout pl{};
-    VkDescriptorPool dp{};std::array<VkPipeline,192> pipes{};std::vector<Buf> bufs;
+    VkDescriptorPool dp{};std::array<VkPipeline,256> pipes{};std::vector<Buf> bufs;
     VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false,persistentDescriptors=false;uint64_t descriptorHits=0,descriptorAllocations=0;U descriptorCapacity=256;bool graphDescriptors=false;std::map<uint64_t,VkCommandBuffer> graphs;uint64_t graphRecords=0,graphReplays=0;bool matrixEnabled=false;U matrixFormat=0,matrixDepth=16;bool useArena=false;std::vector<ArenaBlock> arenas;std::array<AsyncSlot,2> asyncSlots{};U asyncIndex{};
     uint64_t syncSubmissions=0,gpuSamples=0,smallUploads=0; double syncWallMs=0,gpuWallMs=0;bool profileGpu=false,profileKernels=false;std::vector<U> kernelTrace;std::map<U,std::pair<uint64_t,double>> kernelTotals;
-    size_t controlBuffer=SIZE_MAX;U layoutBindings=4;bool subgroupControl=false,enableVariantSubgroups=false;U subgroupMin=0,subgroupMax=0;U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{},allocationLimit=std::numeric_limits<VkDeviceSize>::max();std::filesystem::path cachePath;
+    VkPhysicalDevice physical{};bool memoryBudget=false;size_t controlBuffer=SIZE_MAX;U layoutBindings=4;bool subgroupControl=false,enableVariantSubgroups=false;U subgroupMin=0,subgroupMax=0;U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{},allocationLimit=std::numeric_limits<VkDeviceSize>::max();std::filesystem::path cachePath;
 public:
     Engine()=default;Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
     ~Engine(){if(dev){vkDeviceWaitIdle(dev);
@@ -61,7 +68,7 @@ public:
         U n=0;ck(vkEnumeratePhysicalDevices(instance,&n,nullptr),"device count");req(n>0,"No device");
         std::vector<VkPhysicalDevice> ds(n);ck(vkEnumeratePhysicalDevices(instance,&n,ds.data()),"devices");
         for(U i=0;i<n;++i){VkPhysicalDeviceProperties p{};vkGetPhysicalDeviceProperties(ds[i],&p);std::cout<<i<<": "<<p.deviceName<<"\n";}
-        req(idx<n,"Invalid device index");auto phys=ds[idx];vkGetPhysicalDeviceProperties(phys,&prop);vkGetPhysicalDeviceMemoryProperties(phys,&mem);
+        req(idx<n,"Invalid device index");auto phys=ds[idx];physical=phys;vkGetPhysicalDeviceProperties(phys,&prop);vkGetPhysicalDeviceMemoryProperties(phys,&mem);
         auto l=prop.limits;
         U api=std::min(ai.apiVersion,prop.apiVersion);
         req(prop.apiVersion>=VK_API_VERSION_1_1 && l.maxComputeWorkGroupInvocations>=128 &&
@@ -101,6 +108,8 @@ public:
             if(enableMatrix)req(sgFeat.computeFullSubgroups,"Matrix path unavailable: full subgroup feature");
             sgFeat.computeFullSubgroups=enableMatrix?VK_TRUE:VK_FALSE;sgFeat.pNext=const_cast<void*>(di.pNext);di.pNext=&sgFeat;if(api<VK_API_VERSION_1_3)enabled.push_back(subgroupExt);
         }
+        memoryBudget=std::any_of(ex.begin(),ex.end(),[](const auto& x){return std::strcmp(x.extensionName,VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)==0;});
+        if(memoryBudget)enabled.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
         di.enabledExtensionCount=U(enabled.size());di.ppEnabledExtensionNames=enabled.data();
         std::cout<<"subgroup_size_control="<<((hasSG||api>=VK_API_VERSION_1_3)&&sgFeat.subgroupSizeControl)
                  <<" subgroup_min="<<sgProp.minSubgroupSize<<" subgroup_max="<<sgProp.maxSubgroupSize
@@ -353,6 +362,28 @@ public:
         dispatch(152+config,{a,b,scratch,bias},{m,n,k,flags&3},cols,rows*shape.split);computeBarrier();
         dispatch(159,{scratch,scratch,c,bias},{m,n,shape.split,flags&4},v2Groups(uint64_t(m)*n/4));
     }
+    // Apex Tech V3.1 packed-FP16 GEMM (pipelines 162-167). Even configs accumulate in FP32
+    // (v_fma_mix_f32 on gfx1010); odd configs accumulate packed FP16 (v_pk_fma_f16) and fold
+    // into FP32 every 16 K steps. Inputs are packed binary16 pairs, output FP32.
+    struct HalfShape{U bm,bn;bool f16acc;const char* name;};
+    static constexpr U kHalfConfigs=6;
+    static HalfShape halfShape(U config){
+        static const HalfShape shapes[kHalfConfigs]={{128,128,false,"apex_v31_f16_128x128_acc32.spv"},{128,128,true,"apex_v31_f16_128x128_acc16.spv"},{128,64,false,"apex_v31_f16_128x64_acc32.spv"},{128,64,true,"apex_v31_f16_128x64_acc16.spv"},{64,64,false,"apex_v31_f16_64x64_acc32.spv"},{64,64,true,"apex_v31_f16_64x64_acc16.spv"}};
+        req(config<kHalfConfigs,"Invalid V3.1 FP16 configuration");return shapes[config];
+    }
+    // Requires the shaderFloat16 feature (enabled by init when exposed) and V3 workgroup limits.
+    U loadV31Half(const std::filesystem::path& dir){
+        if(!nativeHalf||!supportsV3Gemm())return 0;
+        for(U c=0;c<kHalfConfigs;++c)loadExtra(dir,162+c,halfShape(c).name);
+        return kHalfConfigs;
+    }
+    bool hasV31Half(U config)const{return config<kHalfConfigs&&pipes[162+config];}
+    void v31HalfGemm(size_t a,size_t b,size_t c,size_t bias,U m,U n,U k,U flags,U config){
+        auto shape=halfShape(config);auto words=[&](size_t i){return bufs.at(i).size/4;};
+        req(hasV31Half(config)&&m&&n&&k&&flags<=7&&v3Aligned(m,n,k,flags),"V3.1 FP16 GEMM shape or alignment");
+        req(words(a)*2>=uint64_t(m)*k&&words(b)*2>=uint64_t(n)*k&&words(c)>=uint64_t(m)*n&&(!(flags&4)||words(bias)>=n),"V3.1 FP16 GEMM buffers");
+        dispatch(162+config,{a,b,c,bias},{m,n,k,flags},(n+shape.bn-1)/shape.bn,(m+shape.bm-1)/shape.bm);
+    }
     void v2Gemm(size_t a,size_t b,size_t c,size_t bias,U m,U n,U k,U flags,bool optimized=true){
         auto sz=[&](size_t i){return bufs.at(i).size/4;};
         req(m&&n&&k&&flags<=7&&sz(a)>=uint64_t(m)*k&&sz(b)>=uint64_t(n)*k&&sz(c)>=uint64_t(m)*n&&(!(flags&4)||sz(bias)>=n),"V2 GEMM shape");
@@ -451,7 +482,7 @@ public:
             VkMemoryDedicatedAllocateInfo dai{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};dai.buffer=b.b;
             VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ma.allocationSize=mr.size;ma.memoryTypeIndex=type;
             if(dedicated.requiresDedicatedAllocation||dedicated.prefersDedicatedAllocation)ma.pNext=&dai;
-            req(mr.size<=allocationLimit-allocated,"Configured allocation budget exceeded");ck(vkAllocateMemory(dev,&ma,nullptr,&b.m),"memory");allocated+=mr.size;offset=0;
+            if(mr.size>allocationLimit-allocated)throw std::runtime_error("Configured allocation budget exceeded: requested "+std::to_string(mr.size)+" bytes with "+std::to_string(allocated)+" of "+std::to_string(allocationLimit)+" committed (raise budget_mib or lower batch)");ck(vkAllocateMemory(dev,&ma,nullptr,&b.m),"memory");allocated+=mr.size;offset=0;
         }
         ck(vkBindBufferMemory(dev,b.b,b.m,offset),"bind");
         if(host)ck(vkMapMemory(dev,b.m,0,size,0,&b.map),"map staging");
@@ -477,6 +508,16 @@ public:
     void setControlBuffer(size_t id){
         req(layoutBindings==5&&graphs.empty()&&!bufs.at(id).map&&bufs.at(id).size>=32,"Control block binding unavailable or invalid");
         vkDeviceWaitIdle(dev);descriptors.clear();ck(vkResetDescriptorPool(dev,dp,0),"reset descriptors");controlBuffer=id;
+    }
+    // Process usage of device-local heaps as reported by the driver (VK_EXT_memory_budget);
+    // -1 when the extension is not exposed. Not an estimate.
+    int64_t deviceLocalUsage()const{
+        if(!memoryBudget||!physical)return -1;
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        VkPhysicalDeviceMemoryProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};props.pNext=&budget;
+        vkGetPhysicalDeviceMemoryProperties2(physical,&props);int64_t total=0;
+        for(U i=0;i<props.memoryProperties.memoryHeapCount;++i)if(props.memoryProperties.memoryHeaps[i].flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)total+=int64_t(budget.heapUsage[i]);
+        return total;
     }
     uint64_t smallUploadCount()const{return smallUploads;}
     void begin(){ck(vkResetCommandBuffer(cmd,0),"reset command");
@@ -659,6 +700,11 @@ public:
         std::cout<<"allocated_bytes_including_staging="<<allocated<<" buffers="<<bufs.size()
                  <<" allocations="<<bufs.size()-pooled+arenas.size()<<" pooled_buffers="<<pooled<<" arena_blocks="<<arenas.size()<<"\n";}
 };
+// Apex Matrix V1 startup probe: measures cooperative-matrix FP16 GEMM against the V3.1
+// FP16 kernels on the given shapes with separate, short-lived engines. Returns the wave size
+// to use (32/64), or 0 when unsupported, incorrect or not faster. Never throws.
+struct MatrixProbe{U wave=0;std::string reason;double matrixMs=0,halfMs=0;};
+static MatrixProbe probeCooperativeMatrix(const std::filesystem::path& dir,U device,const std::vector<std::array<U,4>>& shapes);
 static Vec randomVec(size_t n,std::mt19937& rng){Vec x(n);std::uniform_real_distribution<float>d(-1,1);for(auto& v:x)v=d(rng);return x;}
 static Vec cpuGemm(const Vec& a,const Vec& b,const Vec& bias,U m,U n,U k,U flags){
     Vec c(size_t(m)*n);for(U i=0;i<m;++i)for(U j=0;j<n;++j){double s=0;for(U t=0;t<k;++t)s+=double(a[size_t(i)*k+t])*b[size_t(t)*n+j];if(flags&2)s+=bias[j];if(flags&4)s=std::max(s,0.);c[size_t(i)*n+j]=float(s);}return c;}
@@ -673,6 +719,40 @@ static void compare(const Vec& got,const Vec& ref,double atol,double rtol,const 
     std::cout<<name<<" max_passing_abs_error="<<max<<" failures="<<failures<<"\n";req(!failures,"Numerical validation failed");}
 static U parse(const char* s,U max){size_t end=0;auto n=std::stoul(s,&end);req(end==std::strlen(s)&&n<=max,"Invalid numeric argument");return U(n);}
 static double median(std::vector<double> x){std::sort(x.begin(),x.end());return (x[(x.size()-1)/2]+x[x.size()/2])/2;}
+static MatrixProbe probeCooperativeMatrix(const std::filesystem::path& dir,U device,const std::vector<std::array<U,4>>& shapes){
+    MatrixProbe out;
+    auto timeRun=[](Engine& e,const std::function<void()>& run){std::vector<double> t;for(int rep=0;rep<4;++rep){e.begin();e.startTime();run();e.endTime();e.barrier();auto r=e.submit(true);if(rep)t.push_back(r[1]>0?r[1]:r[0]);}return median(t);};
+    try{
+        std::vector<std::array<U,4>> usable;for(auto s:shapes)if(s[0]%32==0&&s[1]%32==0&&s[2]%16==0&&Engine::v3Aligned(s[0],s[1],s[2],s[3]&3))usable.push_back(s);
+        if(usable.empty()){out.reason="no shape is a multiple of 32x32x16";return out;}
+        std::mt19937 rng(5);
+        {Engine e;e.init(device,dir,64u*1024*1024,false);e.setDescriptorReuse(true);
+         if(!e.loadV31Half(dir)){out.reason="no V3.1 FP16 baseline (shaderFloat16 unavailable)";return out;}
+         for(auto s:usable){U m=s[0],n=s[1],k=s[2],f=s[3]&3;auto a=e.floats(size_t(m)*k),b=e.floats(size_t(k)*n),c=e.floats(size_t(m)*n),pa=e.floats((size_t(m)*k+1)/2),pb=e.floats((size_t(k)*n+1)/2);
+             e.upload(a,randomVec(size_t(m)*k,rng));e.upload(b,randomVec(size_t(k)*n,rng));e.begin();e.pack(a,pa,m*k);e.pack(b,pb,k*n);e.barrier();e.submit();
+             double best=1e30;for(U cfg=0;cfg<Engine::kHalfConfigs;++cfg)best=std::min(best,timeRun(e,[&]{e.v31HalfGemm(pa,pb,c,a,m,n,k,f,cfg);}));out.halfMs+=best;}}
+        double bestMatrix=1e30;U bestWave=0;std::string last;
+        for(U wave:{32u,64u}){
+            try{Engine e;e.init(device,dir,64u*1024*1024,false,wave,true,0,16);e.setDescriptorReuse(true);e.loadExtra(dir,136,"apex_v2_half.spv");
+                req(e.loadVariant(dir/("apex_v31_matrix_w"+std::to_string(wave)+".spv"),170,wave),"matrix pipeline rejected");
+                double total=0;
+                for(auto s:usable){U m=s[0],n=s[1],k=s[2],f=s[3]&3;auto a=e.floats(size_t(m)*k),b=e.floats(size_t(k)*n),c=e.floats(size_t(m)*n),pa=e.floats((size_t(m)*k+1)/2),pb=e.floats((size_t(k)*n+1)/2);
+                    e.upload(a,randomVec(size_t(m)*k,rng));e.upload(b,randomVec(size_t(k)*n,rng));
+                    e.begin();e.pack(a,pa,m*k);e.pack(b,pb,k*n);e.barrier();e.dispatch(136,{pa,pb,c,a},{m,n,k,f},(n+31)/32,(m+31)/32);e.barrier();e.submit();auto ref=e.download(c);
+                    double rms=0;for(float x:ref)rms+=double(x)*x;rms=std::sqrt(rms/ref.size());
+                    e.begin();e.poison(c);e.barrier();e.dispatch(170,{pa,pb,c,a},{m,n,k,f},n/32,m/32);e.barrier();e.submit();auto got=e.download(c);
+                    for(size_t i=0;i<got.size();++i)req(std::isfinite(got[i])&&std::abs(double(got[i])-ref[i])<=1e-3+1e-3*rms,"matrix result incorrect");
+                    total+=timeRun(e,[&]{e.dispatch(170,{pa,pb,c,a},{m,n,k,f},n/32,m/32);});
+                }
+                if(total<bestMatrix){bestMatrix=total;bestWave=wave;}
+            }catch(const std::exception& ex){last="wave"+std::to_string(wave)+": "+ex.what();}
+        }
+        if(!bestWave){out.reason=last.empty()?"unsupported":last;return out;}
+        out.matrixMs=bestMatrix;
+        if(bestMatrix<out.halfMs*0.97)out.wave=bestWave;else out.reason="slower than V3.1 FP16 ("+std::to_string(bestMatrix)+" ms vs "+std::to_string(out.halfMs)+" ms)";
+    }catch(const std::exception& ex){out.reason=ex.what();}
+    return out;
+}
 #ifndef BIOCOMPUTE_NO_MAIN
 int main(int argc,char** argv){try{
     req(argc==7,"Usage: biocompute_engine gemm|packed|native|neural|copy M N K shader_dir device_index");

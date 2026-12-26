@@ -3,3 +3,6 @@
 *.spv
 *.log
 __pycache__/
+/dist/
+/package/
+/package.zip

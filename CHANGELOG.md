@@ -2,6 +2,30 @@
 
 Development milestones. Physical-GPU status is stated explicitly for each entry.
 
+## v0.9.7.1 — Apex Tech V3.1: RDNA acceleration (hardware-test candidate)
+
+Physical RX 5700 XT validation: **not yet run.** Verified on software Vulkan and with AMD's offline gfx1010 compiler (RGA 2.12). See [docs/BIOCOMPUTE-V0971.md](docs/BIOCOMPUTE-V0971.md).
+
+Added
+- Apex Precision V2: packed-FP16 GEMM family (`apex_v31_gemm_f16.comp`) with FP32 accumulation (`v_fma_mix_f32`) or chunked FP16 accumulation (`v_pk_fma_f16`); `apex_v31=1 mixed=1`, `f16_accumulate=1`; dynamic loss scaling and FP32 fallback retained.
+- Apex Matrix V1: cooperative-matrix GEMM with fragment reuse, wave32/wave64 probe, `matrix_auto=1` measured enable/disable; `biocompute_apex_v3_gemm matrix`.
+- Apex Graph V3.1: barrier elision for independent GEMMs (`apex_v31=1`), verified with Vulkan synchronization validation.
+- Apex Adaptive V2: FP16 and double-buffered variants, wave32/wave64, outlier rejection, persistent kernel database, export-profile; runtime `kernel_profile=` with device-identity binding and first-use validation.
+- Apex Compiler V1 (`tools/apex_compiler.py`): IR, analysis, epilogue fusion, specialization, codegen, cached compilation, independent validation, fallback.
+- Apex Guard V1: device-lost/OOM diagnostics, checkpoint integrity sidecars verified on resume, last-step reporting, Control Center thermal stop (only with operator limit and real telemetry).
+- Apex Profiler V2: report kind and per-workload status, per-precision throughput with variability, selected kernels, VRAM peak (VK_EXT_memory_budget), source tree state, build info, Markdown summary.
+- Full Sinclair benchmark runner (`tools/sinclair_benchmark.py`) with synthetic and real-corpus modes and correctness/recovery gates.
+- Single entry point `tools/run_apex_v31_hardware_tests.ps1` producing an evidence ZIP; package bundles glslc, shader sources and BUILD_INFO.
+- Control Center: four modes (Standard, Performance, Adaptive, Experimental), selected kernels, fallback status, benchmark history.
+- Tests: `apex_v31_end_to_end`, `apex_compiler`; V3.1 kernel validation in `v3_gemm_kernels`.
+
+Fixed
+- Profiler marked GEMM-only reports as failed.
+- CI packages reported "uncommitted changes" because untracked build outputs were counted.
+
+Unchanged
+- Defaults; V2.2, V3 and RDNA4 paths; checkpoint formats.
+
 ## v0.9.7 — Apex Tech V3 (hardware-test candidate)
 
 Physical RX 5700 XT validation: **not yet run.** Verified on software Vulkan only. See [docs/BIOCOMPUTE-V097.md](docs/BIOCOMPUTE-V097.md).

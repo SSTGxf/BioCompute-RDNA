@@ -1,0 +1,45 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
+#pragma use_vulkan_memory_model
+// Apex Matrix V1 (experimental): FP16 x FP16 -> FP32 GEMM through VK_KHR_cooperative_matrix.
+// One subgroup per workgroup computes an (16*MT) x (16*NT) block, reusing each loaded A and
+// B fragment across NT and MT tiles. Same packed-FP16 inputs and flag layouts as
+// apex_v31_gemm_f16; bias is not applied here. Requires m % (16*MT) == 0, n % (16*NT) == 0,
+// k % 16 == 0 (host-checked). Cooperative-matrix support does not imply matrix hardware:
+// RDNA 1 has none, and the runtime keeps this path only if it measures faster and correct.
+#ifndef WAVE
+#define WAVE 32
+#endif
+#ifndef MT
+#define MT 2
+#endif
+#ifndef NT
+#define NT 2
+#endif
+layout(local_size_x=WAVE) in;
+layout(std430,set=0,binding=0) readonly buffer A { float16_t a[]; };
+layout(std430,set=0,binding=1) readonly buffer B { float16_t b[]; };
+layout(std430,set=0,binding=2) writeonly buffer C { float c[]; };
+layout(push_constant) uniform Params { uint m,n,k,flags; } p;
+void main(){
+    uint r0=gl_WorkGroupID.y*16u*uint(MT),c0=gl_WorkGroupID.x*16u*uint(NT);
+    coopmat<float,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator> acc[MT][NT];
+    [[unroll]] for(uint i=0u;i<uint(MT);++i)[[unroll]] for(uint j=0u;j<uint(NT);++j)acc[i][j]=coopmat<float,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>(0.0);
+    for(uint t=0u;t<p.k;t+=16u){
+        coopmat<float16_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA> ma[MT];
+        coopmat<float16_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB> mb[NT];
+        [[unroll]] for(uint i=0u;i<uint(MT);++i){uint r=r0+16u*i;
+            if((p.flags&1u)!=0u)coopMatLoad(ma[i],a,t*p.m+r,p.m,gl_CooperativeMatrixLayoutColumnMajor);
+            else coopMatLoad(ma[i],a,r*p.k+t,p.k,gl_CooperativeMatrixLayoutRowMajor);}
+        [[unroll]] for(uint j=0u;j<uint(NT);++j){uint col=c0+16u*j;
+            if((p.flags&2u)!=0u)coopMatLoad(mb[j],b,col*p.k+t,p.k,gl_CooperativeMatrixLayoutColumnMajor);
+            else coopMatLoad(mb[j],b,t*p.n+col,p.n,gl_CooperativeMatrixLayoutRowMajor);}
+        [[unroll]] for(uint i=0u;i<uint(MT);++i)[[unroll]] for(uint j=0u;j<uint(NT);++j)acc[i][j]=coopMatMulAdd(ma[i],mb[j],acc[i][j]);
+    }
+    [[unroll]] for(uint i=0u;i<uint(MT);++i)[[unroll]] for(uint j=0u;j<uint(NT);++j)
+        coopMatStore(acc[i][j],c,(r0+16u*i)*p.n+c0+16u*j,p.n,gl_CooperativeMatrixLayoutRowMajor);
+}

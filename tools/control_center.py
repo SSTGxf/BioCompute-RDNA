@@ -1,4 +1,4 @@
-"""BioCompute Control Center V1 (Apex Tech V3 controls). Windows standalone packaging via PyInstaller."""
+"""BioCompute Control Center V1 (Apex Tech V3.1 modes). Windows standalone packaging via PyInstaller."""
 import json
 import os
 from pathlib import Path
@@ -44,17 +44,17 @@ class App:
         self.pool=tk.BooleanVar(value=self.settings.pooled);self.opt=tk.BooleanVar(value=self.settings.optimized)
         self.sensor_id=tk.StringVar(value=self.prefs.get("sensor_id",""));self.sensor_name=tk.StringVar(value=self.prefs.get("sensor_name",""));self.sensor_status=tk.StringVar(value="No sensor adapter selected")
         self.cache=tk.BooleanVar(value=bool(self.settings.cache_file) or not self.prefs.get("cache_disabled",False));self.recompute=tk.BooleanVar(value=self.settings.recompute);self.autotune=tk.BooleanVar(value=self.settings.autotune);self.mixed=tk.BooleanVar(value=self.settings.mixed);self.fast=tk.BooleanVar(value=self.settings.fast_path);self.qkv=tk.BooleanVar(value=self.settings.fused_qkv);self.nativehalf=tk.BooleanVar(value=self.settings.native_half);self.gpuprof=tk.BooleanVar(value=self.settings.profile_gpu);self.rdna4=tk.BooleanVar(value=self.settings.rdna4);self.matrix=tk.BooleanVar(value=self.settings.matrix);self.wave=tk.StringVar(value=str(self.settings.matrix_wave));self.v22=tk.BooleanVar(value=self.settings.v22);self.async_ckpt=tk.BooleanVar(value=self.settings.async_checkpoint);self.deep22=tk.BooleanVar(value=self.settings.deep_v22);self.graph=tk.BooleanVar(value=self.settings.graph_replay);self.kprof=tk.BooleanVar(value=self.settings.profile_kernels);self.dynscale=tk.BooleanVar(value=self.settings.dynamic_scale)
-        self.backend=tk.StringVar(value="V3" if self.settings.apex_v3 else "V2.2");self.wholestep=tk.BooleanVar(value=self.settings.whole_step);self.run_lines=[];self.gemm_rows=[];self.last_training_log=""
+        self.backend=tk.StringVar(value="V3" if self.settings.apex_v3 else "V2.2");self.v31=tk.BooleanVar(value=self.settings.apex_v31);self.f16acc=tk.BooleanVar(value=self.settings.f16_accumulate);self.matrixauto=tk.BooleanVar(value=self.settings.matrix_auto);self.kprofile=tk.StringVar(value=self.settings.kernel_profile);self.mode=tk.StringVar(value=self.prefs.get("mode","Standard"));self.hotspot_limit=tk.StringVar(value=str(self.prefs.get("hotspot_limit_c",0)));self.guard_status=tk.StringVar(value="Thermal stop: off");self.fallback_status=tk.StringVar(value="No fallback reported");self.kernel_rows={};self.wholestep=tk.BooleanVar(value=self.settings.whole_step);self.run_lines=[];self.gemm_rows=[];self.last_training_log=""
         self.paths={k:tk.StringVar(value=self.prefs.get(k,"")) for k in ("train","val","output","resume","initial","tokenizer","prompt","checkpoint")}
         top=ttk.Frame(root,padding=18);top.pack(fill="x")
         ttk.Label(top,text="BIOCOMPUTE",style="Heading.TLabel").pack(side="left")
         ttk.Label(top,text=f"  {VERSION}  /  APEX TECH {APEX}  /  CONTROL CENTER V1",foreground=MUTED).pack(side="left",padx=14)
         self.status=tk.StringVar(value="Idle • RX 5700 XT / RX 9070 XT");ttk.Label(top,textvariable=self.status).pack(side="right")
         nb=ttk.Notebook(root);nb.pack(fill="both",expand=True,padx=18,pady=(0,12))
-        pages={name:ttk.Frame(nb,padding=15) for name in ("Overview","Hardware","Training","Apex Tech","Apex V3","Memory","Benchmark","Generate","Diagnostics","Settings")}
+        pages={name:ttk.Frame(nb,padding=15) for name in ("Overview","Hardware","Training","Apex Tech","Apex V3","Apex V3.1","Memory","Benchmark","Generate","Diagnostics","Settings")}
         for name,page in pages.items():nb.add(page,text=name)
         p=pages["Overview"];self.title(p,"Compute overview","Live values come from engine output; physical sensors require an external provider.")
-        self.metrics={k:tk.StringVar(value="—") for k in ("device","parameters","step","loss","lr","tokens_per_second","validation_loss","allocated_bytes_including_staging","end_to_end_tokens_per_second","profile_sync_submissions","fused_steps","apex_v3_calls")}
+        self.metrics={k:tk.StringVar(value="—") for k in ("device","parameters","step","loss","lr","tokens_per_second","validation_loss","allocated_bytes_including_staging","end_to_end_tokens_per_second","profile_sync_submissions","fused_steps","apex_v3_calls","v31_fp16_calls","vram_process_usage_peak_bytes","barriers_elided","matrix_auto")}
         cards=ttk.Frame(p);cards.pack(fill="x")
         for i,(k,v) in enumerate(self.metrics.items()):
             cell=ttk.Frame(cards,padding=10);cell.grid(row=i//4,column=i%4,sticky="nsew")
@@ -116,6 +116,28 @@ class App:
             self.v3_table.heading(col,text=head);self.v3_table.column(col,width=width,anchor="w")
         self.v3_table.pack(fill="both",expand=True,pady=6)
         ttk.Label(p,text="Software Vulkan (llvmpipe/Lavapipe) numbers describe the CPU, not the GPU. Only stock-clock physical runs count toward release targets.",foreground=MUTED,wraplength=950).pack(anchor="w")
+        p=pages["Apex V3.1"];self.title(p,"Apex Tech V3.1 operating modes","Choose a mode, then Start on the Training page. Every metric here comes from runtime output; nothing is estimated.")
+        modes=(("Standard","Stable V2.2 deep path, graph replay, background checkpoints."),
+               ("Performance","V3.1 FP32: V3 kernels, barrier elision, whole-step graph, tuning with persistent winners."),
+               ("Adaptive","Performance plus a Catalyst hardware kernel profile for this exact GPU and driver."),
+               ("Experimental","Packed FP16 (optional FP16 accumulation), dynamic loss scaling, cooperative matrix only if measured faster."))
+        for name,text in modes:
+            row=ttk.Frame(p);row.pack(fill="x",pady=2);ttk.Radiobutton(row,text=name,value=name,variable=self.mode,command=self.apply_mode).pack(side="left");ttk.Label(row,text=text,foreground=MUTED).pack(side="left",padx=10)
+        ttk.Checkbutton(p,text="Experimental: FP16 accumulation (v_pk_fma_f16, about 2x arithmetic on RDNA 1; folded into FP32 every 16 steps)",variable=self.f16acc).pack(anchor="w",pady=2)
+        ttk.Checkbutton(p,text="Experimental: cooperative matrix auto (measured at start, kept only if correct and faster)",variable=self.matrixauto).pack(anchor="w",pady=2)
+        row=ttk.Frame(p);row.pack(fill="x",pady=4);ttk.Label(row,text="Kernel profile (Adaptive)",width=26).pack(side="left");ttk.Entry(row,textvariable=self.kprofile).pack(side="left",fill="x",expand=True)
+        ttk.Button(row,text="Browse",command=lambda:self.kprofile.set(filedialog.askopenfilename(filetypes=[("Kernel profile","*.txt")]) or self.kprofile.get())).pack(side="left",padx=4)
+        bar=ttk.Frame(p);bar.pack(anchor="w",pady=6)
+        ttk.Button(bar,text="Run Catalyst hardware tuning…",command=self.catalyst_tune).pack(side="left")
+        ttk.Button(bar,text="Cooperative-matrix probe",command=self.matrix_probe).pack(side="left",padx=8)
+        ttk.Label(p,textvariable=self.fallback_status,wraplength=950).pack(anchor="w",pady=4)
+        ttk.Label(p,textvariable=self.guard_status,foreground=MUTED).pack(anchor="w")
+        self.kernel_table=ttk.Treeview(p,columns=("shape","flags","precision","kernel","source"),show="headings",height=8)
+        for col,head,width in (("shape","Shape (MxNxK)",180),("flags","Layout",70),("precision","Precision",110),("kernel","Selected kernel",220),("source","Chosen by",120)):
+            self.kernel_table.heading(col,text=head);self.kernel_table.column(col,width=width,anchor="w")
+        self.kernel_table.pack(fill="both",expand=True,pady=4)
+        ttk.Label(p,text="Benchmark history (this computer)").pack(anchor="w")
+        self.history=tk.Listbox(p,height=5,bg=PANEL,fg=TEXT);self.history.pack(fill="x");self.load_history()
         p=pages["Memory"];self.title(p,"Memory manager","Allocation cap includes staging; it is not a measurement of total system VRAM usage.")
         self.field_grid(p,("budget_mib",),1)
         ttk.Checkbutton(p,text="Background checkpoint writer (one host snapshot, up to 1 GiB)",variable=self.async_ckpt).pack(anchor="w",pady=8)
@@ -141,6 +163,7 @@ class App:
         self.log=tk.Text(p,bg=PANEL,fg=TEXT,insertbackground=TEXT,wrap="none",height=17,font=("Consolas",10));self.log.pack(fill="both",expand=True)
         ttk.Button(p,text="Save logs…",command=self.save_log).pack(anchor="w",pady=5)
         p=pages["Settings"];self.title(p,"Runtime settings","Saved locally; changes apply to the next launched workload.")
+        row=ttk.Frame(p);row.pack(fill="x",pady=4);ttk.Label(row,text="Thermal stop: hotspot limit °C (0 = off; needs a matched sensor)",width=60).pack(side="left");ttk.Entry(row,textvariable=self.hotspot_limit,width=8).pack(side="left")
         self.field_grid(p,("build","device","context","width","heads","layers","vocab"),2)
         ttk.Button(p,text="Choose build directory…",command=self.choose_build).pack(anchor="w",pady=5)
         ttk.Button(p,text="Save settings",command=self.save).pack(anchor="w",pady=5)
@@ -163,10 +186,10 @@ class App:
     def cfg(self):
         defaults=Settings();vals={}
         for k,v in self.vars.items():vals[k]=type(getattr(defaults,k))(v.get())
-        return Settings(**vals,pooled=self.pool.get(),optimized=self.opt.get(),recompute=self.recompute.get(),autotune=self.autotune.get(),mixed=self.mixed.get(),fast_path=self.fast.get(),fused_qkv=self.qkv.get(),native_half=self.nativehalf.get(),profile_gpu=self.gpuprof.get(),rdna4=self.rdna4.get(),matrix=self.matrix.get(),matrix_wave=int(self.wave.get()),v22=self.v22.get(),async_checkpoint=self.async_ckpt.get(),deep_v22=self.deep22.get(),graph_replay=self.graph.get(),profile_kernels=self.kprof.get(),dynamic_scale=self.dynscale.get(),apex_v3=self.backend.get()=="V3",whole_step=self.wholestep.get(),cache_file=str(HOME/f"pipeline-{vals['device']}.bin") if self.cache.get() else "").validate()
+        return Settings(**vals,pooled=self.pool.get(),optimized=self.opt.get(),recompute=self.recompute.get(),autotune=self.autotune.get(),mixed=self.mixed.get(),fast_path=self.fast.get(),fused_qkv=self.qkv.get(),native_half=self.nativehalf.get(),profile_gpu=self.gpuprof.get(),rdna4=self.rdna4.get(),matrix=self.matrix.get(),matrix_wave=int(self.wave.get()),v22=self.v22.get(),async_checkpoint=self.async_ckpt.get(),deep_v22=self.deep22.get(),graph_replay=self.graph.get(),profile_kernels=self.kprof.get(),dynamic_scale=self.dynscale.get(),apex_v3=self.backend.get()=="V3"and not self.v31.get(),whole_step=self.wholestep.get(),apex_v31=self.v31.get(),f16_accumulate=self.f16acc.get(),matrix_auto=self.matrixauto.get(),kernel_profile=self.kprofile.get().strip(),cache_file=str(HOME/f"pipeline-{vals['device']}.bin") if self.cache.get() else "").validate()
     def save(self):
         try:
-            payload={"engine":asdict(self.cfg()),"paths":{**{k:v.get() for k,v in self.paths.items()},"sensor_id":self.sensor_id.get(),"sensor_name":self.sensor_name.get(),"cache_disabled":not self.cache.get()}}
+            payload={"engine":asdict(self.cfg()),"paths":{**{k:v.get() for k,v in self.paths.items()},"sensor_id":self.sensor_id.get(),"sensor_name":self.sensor_name.get(),"cache_disabled":not self.cache.get(),"mode":self.mode.get(),"hotspot_limit_c":float(self.hotspot_limit.get() or 0)}}
             tmp=HOME/"settings.tmp";tmp.write_text(json.dumps(payload,indent=2),encoding="utf-8");tmp.replace(HOME/"settings.json");self.status.set("Settings saved")
         except Exception as exc:messagebox.showerror("Settings",str(exc))
     def choose_build(self):
@@ -198,6 +221,9 @@ class App:
         try:cmd=make(base)
         except Exception as exc:self.temp.cleanup();self.temp=None;messagebox.showerror(label,str(exc));return
         self.busy=True;self.finished=callback;self.stopfile=base/"stop" if stoppable else None;self.run_lines=[];self.run_label=label
+        if label=="Native training":
+            for item in self.kernel_table.get_children():self.kernel_table.delete(item)
+            self.kernel_rows={};self.fallback_status.set("No fallback reported")
         self.status.set(label+" running");self.points=[];self.draw()
         self.log.insert("end","\n"+subprocess.list2cmdline(cmd)+"\n")
         def job():
@@ -208,6 +234,47 @@ class App:
                 self.events.put(("done",self.proc.wait()))
             except Exception as exc:self.events.put(("log",str(exc)+"\n"));self.events.put(("done",1))
         threading.Thread(target=job,daemon=True).start()
+    def apply_mode(self):
+        """Four operating modes. Standard is the V2.2 fallback; the others build on it."""
+        mode=self.mode.get();common=((self.fast,True),(self.v22,True),(self.deep22,True),(self.async_ckpt,True),(self.rdna4,False),(self.matrix,False),(self.recompute,False),(self.kprof,False),(self.gpuprof,False),(self.qkv,False),(self.nativehalf,False))
+        for var,value in common:var.set(value)
+        self.backend.set("V2.2");self.vars["accumulation"].set("1")
+        if mode=="Standard":
+            for var,value in ((self.graph,True),(self.v31,False),(self.wholestep,False),(self.autotune,False),(self.mixed,False),(self.dynscale,False),(self.f16acc,False),(self.matrixauto,False)):var.set(value)
+            self.kprofile.set("")
+        elif mode in("Performance","Adaptive"):
+            for var,value in ((self.graph,True),(self.v31,True),(self.wholestep,True),(self.autotune,True),(self.mixed,False),(self.dynscale,False),(self.f16acc,False),(self.matrixauto,False)):var.set(value)
+            if mode=="Performance":self.kprofile.set("")
+            elif not self.kprofile.get():messagebox.showinfo("Adaptive mode","Choose a kernel profile, or run Catalyst hardware tuning to create one.")
+        else:
+            for var,value in ((self.graph,False),(self.v31,True),(self.wholestep,False),(self.autotune,False),(self.mixed,True),(self.dynscale,True)):var.set(value)
+            self.kprofile.set("")
+        try:self.cfg();self.status.set(mode+" mode applied (save settings to keep it)")
+        except ValueError as exc:messagebox.showerror("Mode",str(exc))
+    def catalyst_tune(self):
+        out=filedialog.askdirectory(title="Empty folder for the tuning results")
+        if not out:return
+        tools=Path(__file__).resolve().parent
+        def make(b):
+            s=self.cfg();return [os.environ.get("BIOCOMPUTE_PYTHON","python"),str(tools/"catalyst_adapter.py"),"sweep","--build",str(Path(s.build).resolve()),"--device",str(s.device),"--out",str(Path(out)/"sweep"),"--precisions","fp32,fp16","--subgroups","0,32,64"]
+        def done():
+            r=subprocess.run([os.environ.get("BIOCOMPUTE_PYTHON","python"),str(tools/"catalyst_adapter.py"),"export-profile","--winners",str(Path(out)/"sweep"/"winners.json"),"--out",str(Path(out)/"profile")],capture_output=True,text=True)
+            prof=Path(out)/"profile"/"kernel-profile.txt"
+            if prof.is_file():self.kprofile.set(str(prof));self.status.set("Kernel profile ready; select Adaptive mode")
+            else:messagebox.showerror("Catalyst",r.stdout+r.stderr)
+        self.launch(make,"Catalyst hardware tuning",done)
+    def matrix_probe(self):
+        def done():
+            verdict=next((l.split("=",1)[1].strip() for l in self.run_lines if l.startswith("matrix_verdict=")),"unknown")
+            self.fallback_status.set("Cooperative matrix verdict: "+verdict+" (details in Diagnostics)")
+        self.launch(lambda b:[exe(self.cfg(),"biocompute_apex_v3_gemm"),"matrix",str(Path(self.cfg().build).resolve()),str(self.cfg().device),"5","--sinclair"],"Cooperative-matrix probe",done)
+    def load_history(self):
+        self.history.delete(0,"end")
+        try:
+            for line in (HOME/"benchmark-history.jsonl").read_text(encoding="utf-8").splitlines()[-50:]:
+                h=json.loads(line);pk=h.get("peak_gflops",{})
+                self.history.insert("end",f"{h.get('when','?')}  FP32 {pk.get('fp32') or 0:.0f}  FP16/32 {pk.get('fp16_acc32') or 0:.0f}  FP16/16 {pk.get('fp16_acc16') or 0:.0f} GFLOP/s  {h.get('device','')}")
+        except (OSError,ValueError):pass
     def v3_preset(self):
         # Stock FP32 candidate matching compare_v095.py --v3-experiment full.
         for var,value in ((self.fast,True),(self.v22,True),(self.deep22,True),(self.graph,True),(self.async_ckpt,True),(self.wholestep,True),
@@ -219,17 +286,23 @@ class App:
     def v3_benchmark(self):
         def done():
             self.gemm_rows=[json.loads(l) for l in self.run_lines if l.startswith("{")]
-            report=build_profile("",self.gemm_rows)["gemm_benchmark"] or {"shapes":[],"invalid_kernels":[]}
+            report=build_profile("",self.gemm_rows)["workloads"]["gemm_benchmark"]
+            report.setdefault("shapes",[]);report.setdefault("invalid_kernels",[])
             for item in self.v3_table.get_children():self.v3_table.delete(item)
             for r in report["shapes"]:
-                self.v3_table.insert("","end",values=(f"{r['m']} x {r['n']} x {r['k']} / {r['flags']}",r["best_kernel"],f"{r['best_gflops']:.1f}",f"{r['v2_default_gflops']:.1f}" if r["v2_default_gflops"] else "—",f"{r['speedup_vs_v2_default']:.2f}x" if r["speedup_vs_v2_default"] else "—"))
+                best=max((r[f] for f in ("fp32","fp16_acc32","fp16_acc16") if f in r),key=lambda x:x["gflops"],default=None)
+                if best:self.v3_table.insert("","end",values=(f"{r['m']} x {r['n']} x {r['k']} / {r['flags']}",best["kernel"],f"{best['gflops']:.1f}",f"{r['fp32']['gflops']:.1f} (FP32)" if "fp32" in r else "—",f"{r['fp32_best_vs_v2_default']:.2f}x" if r.get("fp32_best_vs_v2_default") else "—"))
             self.v3_status.set(f"{len(report['shapes'])} shapes measured; invalid kernels: {', '.join(report['invalid_kernels']) or 'none'}. Timing: GPU timestamps where available.")
+            try:
+                with open(HOME/"benchmark-history.jsonl","a",encoding="utf-8") as h:h.write(json.dumps({"when":time.strftime("%Y-%m-%d %H:%M"),"device":self.metrics["device"].get(),"peak_gflops":report.get("peak_gflops",{}),"shapes":len(report["shapes"])})+"\n")
+                self.load_history()
+            except OSError:pass
         self.launch(lambda b:[exe(self.cfg(),"biocompute_apex_v3_gemm"),"bench",str(Path(self.cfg().build).resolve()),str(self.cfg().device),"5","--sinclair"],"Sinclair GEMM benchmark",done)
     def export_report(self):
         path=filedialog.asksaveasfilename(defaultextension=".json",filetypes=[("JSON","*.json")])
         if not path:return
         try:
-            report=build_profile(self.last_training_log,self.gemm_rows)
+            report=build_profile(self.last_training_log,self.gemm_rows,None,"",Path(self.cfg().build).resolve())
             report["exported_by"]="BioCompute Control Center "+VERSION+" / Apex "+APEX
             report["exported_at_unix"]=time.time();report["host"]={"platform":platform.platform(),"python":platform.python_version()}
             report["settings"]=asdict(self.cfg())
@@ -312,6 +385,11 @@ class App:
                 kind,value=self.events.get_nowait()
                 if kind=="log":
                     self.log.insert("end",value);self.log.see("end");self.run_lines.append(value)
+                    m=re.match(r"runtime_kernel=(\S+) flags=(\d+) precision=(\S+) kernel=(\S+) source=(\S+)",value)
+                    if m and (m.group(1),m.group(2),m.group(3)) not in self.kernel_rows:
+                        self.kernel_rows[(m.group(1),m.group(2),m.group(3))]=self.kernel_table.insert("","end",values=m.groups())
+                    for marker,text in (("precision_fallback=fp32","Precision fell back to FP32 after a nonfinite step"),("matrix_auto=disabled","Cooperative matrix disabled at startup"),("kernel_profile_rejected=","A kernel profile entry was rejected; the built-in kernel is used"),("loss_scale_retry=","Loss scale reduced after an overflow; step retried")):
+                        if marker in value:self.fallback_status.set(text+": "+value.strip()[:200])
                     if value.startswith("device="):self.metrics["device"].set(value.split(" vendor=")[0][7:])
                     for k,v in re.findall(r"(\w+)=([^\s]+)",value):
                         if k in self.metrics and k!="device":self.metrics[k].set(v)
@@ -320,6 +398,16 @@ class App:
                             except ValueError:pass
                 elif kind=="sensor_done":
                     self.sensor_busy=False;label,data=value;self.sensor_status.set(label)
+                    # Apex Guard thermal stop: only with an operator-set limit and a real matched reading.
+                    try:limit=float(self.hotspot_limit.get() or 0)
+                    except ValueError:limit=0
+                    hot=data.get("hotspot_c",{}).get("value") if data else None
+                    if limit<=0:self.guard_status.set("Thermal stop: off")
+                    elif hot is None:self.guard_status.set("Thermal stop: limit set but no hotspot reading (telemetry unavailable)")
+                    else:
+                        self.guard_status.set(f"Thermal stop: hotspot {hot:.1f} C, limit {limit:.0f} C")
+                        if hot>=limit and self.busy and self.stopfile and not self.stopfile.exists():
+                            self.stopfile.touch();self.status.set(f"Thermal limit reached ({hot:.1f} C): stopping at the next step boundary");self.log.insert("end",f"apex_guard_thermal_stop=1 hotspot_c={hot:.1f} limit_c={limit:.0f}\n")
                     for k,var in self.sensor_values.items():
                         row=data.get(k,{});v=row.get("value");var.set(f"{v:.2f} ({row.get('name','')})" if v is not None else "Unavailable")
                 else:

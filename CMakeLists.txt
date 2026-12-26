@@ -354,6 +354,35 @@ foreach(CFG "64x64:64:64:4:4:1" "128x64:128:64:8:4:1" "64x128:64:128:4:8:1" "128
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_v3_gemm.comp" VERBATIM)
   list(APPEND APEX_V2_SHADERS "${CMAKE_CURRENT_BINARY_DIR}/apex_v3_gemm_${V3NAME}.spv")
 endforeach()
+# Apex Tech V3.1 packed-FP16 GEMM variants (name:BM:BN:TM:TN:FLUSH)
+foreach(CFG "128x128_acc32:128:128:8:8:0" "128x128_acc16:128:128:8:8:16" "128x64_acc32:128:64:8:4:0" "128x64_acc16:128:64:8:4:16" "64x64_acc32:64:64:4:4:0" "64x64_acc16:64:64:4:4:16")
+  string(REPLACE ":" ";" PARTS "${CFG}")
+  list(GET PARTS 0 HNAME)
+  list(GET PARTS 1 HBM)
+  list(GET PARTS 2 HBN)
+  list(GET PARTS 3 HTM)
+  list(GET PARTS 4 HTN)
+  list(GET PARTS 5 HFLUSH)
+  add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/apex_v31_f16_${HNAME}.spv"
+    COMMAND Vulkan::glslc --target-env=vulkan1.1 -O -DBM=${HBM} -DBN=${HBN} -DTM=${HTM} -DTN=${HTN} -DBK=16 -DFLUSH=${HFLUSH}
+      "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_v31_gemm_f16.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/apex_v31_f16_${HNAME}.spv"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_v31_gemm_f16.comp" VERBATIM)
+  list(APPEND APEX_V2_SHADERS "${CMAKE_CURRENT_BINARY_DIR}/apex_v31_f16_${HNAME}.spv")
+endforeach()
+# Apex Matrix V1 (cooperative matrix, experimental) at wave32 and wave64, if glslc supports it
+foreach(WAVE 32 64)
+  execute_process(COMMAND "${Vulkan_GLSLC_EXECUTABLE}" --target-env=vulkan1.3 -DWAVE=${WAVE} "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_v31_matrix.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/v31_matrix_probe.spv"
+    RESULT_VARIABLE V31_MATRIX_PROBE OUTPUT_QUIET ERROR_QUIET)
+  file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/v31_matrix_probe.spv")
+  if(V31_MATRIX_PROBE EQUAL 0)
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/apex_v31_matrix_w${WAVE}.spv"
+      COMMAND Vulkan::glslc --target-env=vulkan1.3 -O -DWAVE=${WAVE} "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_v31_matrix.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/apex_v31_matrix_w${WAVE}.spv"
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/apex_v31_matrix.comp" VERBATIM)
+    list(APPEND APEX_V2_SHADERS "${CMAKE_CURRENT_BINARY_DIR}/apex_v31_matrix_w${WAVE}.spv")
+  else()
+    message(STATUS "apex_v31_matrix_w${WAVE}: compiler unavailable")
+  endif()
+endforeach()
 foreach(SHADER apex_v3_split_reduce apex_v3_optimizer)
   add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv"
     COMMAND Vulkan::glslc --target-env=vulkan1.1 -O "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv"
@@ -406,4 +435,12 @@ set_tests_properties(v3_gemm_kernels PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
 if(Python3_Interpreter_FOUND)
   add_test(NAME apex_v3_end_to_end COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_apex_v3.py" "$<TARGET_FILE:biocompute_apex_v2>" "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(apex_v3_end_to_end PROPERTIES TIMEOUT 400)
+endif()
+if(Python3_Interpreter_FOUND)
+  add_test(NAME apex_v31_end_to_end COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_apex_v31.py" "$<TARGET_FILE:biocompute_apex_v2>" "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(apex_v31_end_to_end PROPERTIES TIMEOUT 600)
+endif()
+if(Python3_Interpreter_FOUND)
+  add_test(NAME apex_compiler COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_apex_compiler.py" "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(apex_compiler PROPERTIES TIMEOUT 900)
 endif()

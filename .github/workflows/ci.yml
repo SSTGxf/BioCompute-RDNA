@@ -5,7 +5,7 @@ permissions:
 jobs:
   build-and-test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Install Vulkan development tools and CPU Vulkan driver
@@ -49,7 +49,16 @@ jobs:
           export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
           ./build/biocompute_apex_v3_gemm bench build 0 1 256 192 320 6 > build/v3-gemm-ci.jsonl
           python3 tools/apex_profile_report.py --gemm build/v3-gemm-ci.jsonl --out build/v3-profile-ci.json
-          python3 tools/catalyst_adapter.py sweep --build build --out build/v3-sweep-ci --shapes quick --max-variants 6 --repeats 2 --top 2
+          python3 tools/catalyst_adapter.py sweep --build build --out build/v3-sweep-ci --shapes quick --max-variants 4 --repeats 2 --top 2
+      - name: Apex V3.1 smoke (FP16 rows, matrix probe, profiler V2, Sinclair runner on a small model; software Vulkan)
+        run: |
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          ./build/biocompute_apex_v3_gemm matrix build 0 1 256 192 320 2 > build/v31-matrix-ci.jsonl
+          python3 tools/apex_profile_report.py --gemm build/v3-gemm-ci.jsonl --matrix build/v31-matrix-ci.jsonl --out build/v31-profile-ci.json --markdown build/v31-profile-ci.md
+          python3 -c "import json;r=json.load(open('build/v31-profile-ci.json'));assert r['overall']=='passed' and r['workloads']['gemm_benchmark']['peak_gflops']['fp16_acc16'], r['overall']"
+          python3 tools/catalyst_adapter.py export-profile --winners build/v3-sweep-ci/winners.json --out build/v31-profile-export --include-unpromoted
+          python3 tools/sinclair_benchmark.py --build build --synthetic --steps 4 --model 2,4,32,4,5,64 --out build/sinclair-ci
+          cat build/v31-profile-ci.md build/sinclair-ci/summary.md
       - name: Install CPU PyTorch for bridge parity
         run: |
           python -m venv .bridge-venv

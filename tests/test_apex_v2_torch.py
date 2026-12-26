@@ -79,3 +79,6 @@ if __name__=="__main__":
     v3="fast_path=1\nv22=1\ndeep_v22=1\napex_v3=1\nwhole_step=1\ngraph_replay=1\n"
     run(exe,shader,2,4,8,2,2,16,3,v3)
     run(exe,shader,2,3,6,3,2,13,2,v3)
+    # Apex V3.1 FP32: barrier elision on top of the V3 whole-step path.
+    v31="fast_path=1\nv22=1\ndeep_v22=1\napex_v31=1\nwhole_step=1\ngraph_replay=1\n"
+    run(exe,shader,2,4,8,2,2,16,3,v31)

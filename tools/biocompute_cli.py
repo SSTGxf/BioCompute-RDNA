@@ -1,4 +1,4 @@
-"""BioCompute v0.9.7 CLI / Control Center process API. No torch in native execution."""
+"""BioCompute v0.9.7.1 CLI / Control Center process API. No torch in native execution."""
 import argparse
 import array
 import json
@@ -11,8 +11,8 @@ import sys
 import tempfile
 from dataclasses import dataclass, asdict
 
-VERSION = "0.9.7"
-APEX = "V3"
+VERSION = "0.9.7.1"
+APEX = "V3.1"
 
 @dataclass
 class Settings:
@@ -55,6 +55,10 @@ class Settings:
     dynamic_scale: bool = False
     apex_v3: bool = False
     whole_step: bool = False
+    apex_v31: bool = False
+    f16_accumulate: bool = False
+    matrix_auto: bool = False
+    kernel_profile: str = ""
     cache_file: str = ""
 
     def validate(self):
@@ -70,12 +74,17 @@ class Settings:
             v=getattr(self,key)
             if not math.isfinite(v) or not lo<=v<=hi: raise ValueError(f"Invalid {key}")
         if self.warmup>self.schedule: raise ValueError("Warmup exceeds schedule horizon")
-        if any(type(getattr(self,k)) is not bool for k in ("pooled","optimized","recompute","autotune","mixed","fast_path","profile_gpu","fused_qkv","native_half","rdna4","matrix","v22","async_checkpoint","deep_v22","graph_replay","profile_kernels","dynamic_scale","apex_v3","whole_step")) or (self.autotune and self.mixed) or (self.native_half and not self.mixed) or (self.fused_qkv and not self.fast_path): raise ValueError("Invalid kernel/pool toggle or conflicting mixed/autotune modes")
+        if any(type(getattr(self,k)) is not bool for k in ("pooled","optimized","recompute","autotune","mixed","fast_path","profile_gpu","fused_qkv","native_half","rdna4","matrix","v22","async_checkpoint","deep_v22","graph_replay","profile_kernels","dynamic_scale","apex_v3","whole_step","apex_v31","f16_accumulate","matrix_auto")) or (self.autotune and self.mixed) or (self.native_half and not self.mixed) or (self.fused_qkv and not self.fast_path): raise ValueError("Invalid kernel/pool toggle or conflicting mixed/autotune modes")
         if (self.rdna4 and not self.fast_path) or (self.matrix and (not self.rdna4 or not self.mixed or self.native_half)) or self.matrix_wave not in (32,64): raise ValueError("Invalid RDNA4/matrix settings")
         if (self.v22 and (not self.fast_path or self.rdna4)) or (self.async_checkpoint and not self.fast_path): raise ValueError("V2.2 requires fast path; RDNA4 specialization stays on V2.1")
-        if (self.deep_v22 and not self.v22) or (self.graph_replay and (not self.deep_v22 or self.mixed or (self.autotune and not self.apex_v3) or self.recompute or self.profile_gpu or self.profile_kernels)): raise ValueError('Graph replay requires deep V2.2 FP32 without recompute or profiling; autotune with graph replay requires Apex V3')
+        if (self.deep_v22 and not self.v22) or (self.graph_replay and (not self.deep_v22 or self.mixed or (self.autotune and not (self.apex_v3 or (self.apex_v31 and not self.mixed))) or self.recompute or self.profile_gpu or self.profile_kernels)): raise ValueError('Graph replay requires deep V2.2 FP32 without recompute or profiling; autotune with graph replay requires Apex V3')
         if self.apex_v3 and (not self.deep_v22 or self.mixed or self.rdna4): raise ValueError('Apex V3 requires deep V2.2 FP32 on the non-RDNA4 profile')
-        if self.whole_step and (not self.apex_v3 or self.accumulation!=1 or self.dynamic_scale or self.recompute or self.profile_kernels or self.profile_gpu): raise ValueError('Whole-step graph requires Apex V3, accumulation 1 and no recompute, dynamic scaling or profiling')
+        if self.apex_v31 and (not self.deep_v22 or self.rdna4): raise ValueError('Apex V3.1 requires deep V2.2 on the non-RDNA4 profile')
+        if self.f16_accumulate and not (self.apex_v31 and self.mixed): raise ValueError('FP16 accumulation requires Apex V3.1 with mixed precision')
+        if self.matrix_auto and not (self.apex_v31 and self.mixed and not self.matrix and not self.native_half): raise ValueError('Cooperative-matrix auto mode requires Apex V3.1 mixed precision')
+        if self.kernel_profile and not (self.apex_v3 or self.apex_v31): raise ValueError('A kernel profile requires Apex V3 or V3.1')
+        if self.kernel_profile and ("\n" in self.kernel_profile or "\r" in self.kernel_profile): raise ValueError('Invalid kernel profile path')
+        if self.whole_step and (not (self.apex_v3 or (self.apex_v31 and not self.mixed)) or self.accumulation!=1 or self.dynamic_scale or self.recompute or self.profile_kernels or self.profile_gpu): raise ValueError('Whole-step graph requires Apex V3, accumulation 1 and no recompute, dynamic scaling or profiling')
         if self.profile_kernels and self.autotune: raise ValueError('Kernel profiling and autotuning are incompatible')
         if self.dynamic_scale and (not self.v22 or not self.mixed or self.graph_replay): raise ValueError('Dynamic loss scaling requires V2.2 mixed training')
         return self
@@ -96,7 +105,8 @@ def native(s):
 
 def options_file(s,path,initial="",stop=""):
     s.validate()
-    values={k:getattr(s,k) for k in ("accumulation","warmup","schedule","min_lr","decay","clip","interval","budget_mib","pooled","optimized","recompute","autotune","mixed","fast_path","profile_gpu","fused_qkv","native_half","rdna4","matrix","matrix_wave","v22","async_checkpoint","deep_v22","graph_replay","profile_kernels","dynamic_scale","apex_v3","whole_step")}
+    values={k:getattr(s,k) for k in ("accumulation","warmup","schedule","min_lr","decay","clip","interval","budget_mib","pooled","optimized","recompute","autotune","mixed","fast_path","profile_gpu","fused_qkv","native_half","rdna4","matrix","matrix_wave","v22","async_checkpoint","deep_v22","graph_replay","profile_kernels","dynamic_scale","apex_v3","whole_step","apex_v31","f16_accumulate","matrix_auto")}
+    if s.kernel_profile: values["kernel_profile"]=str(Path(s.kernel_profile).resolve())
     if s.cache_file: values["cache_file"]=str(Path(s.cache_file).resolve())
     if initial: values["initial_weights"]=str(Path(initial).resolve())
     if stop: values["stop_file"]=str(Path(stop).resolve())
