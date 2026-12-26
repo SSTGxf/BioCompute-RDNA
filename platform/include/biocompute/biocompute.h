@@ -46,6 +46,8 @@ BC_API const char* bc_version(void);
 BC_API const char* bc_last_error(void);
 BC_API int bc_last_error_code(void);
 BC_API int bc_manual_seed(uint64_t seed);
+BC_API const char* bc_rng_state(void);            /* serialized default RNG state */
+BC_API int bc_set_rng_state(const char* state);
 BC_API int bc_set_fallback_policy(int policy); /* 0 allow, 1 warn, 2 error */
 BC_API int bc_grad_enabled(void);
 BC_API int bc_set_grad_enabled(int enabled);    /* returns the previous mode */

@@ -159,6 +159,13 @@ const char* bc_version(void) { return BIOCOMPUTE_VERSION_STRING; }
 const char* bc_last_error(void) { return g_error.c_str(); }
 int bc_last_error_code(void) { return g_code; }
 int bc_manual_seed(uint64_t seed) { return guarded([&] { manual_seed(seed); }); }
+const char* bc_rng_state(void) { return text(default_rng().state()); }
+int bc_set_rng_state(const char* s) {
+    return guarded([&] {
+        BC_CHECK(s != nullptr, InvalidArgument, "null RNG state");
+        default_rng().set_state(s);
+    });
+}
 int bc_set_fallback_policy(int p) {
     return guarded([&] {
         BC_CHECK(p >= 0 && p <= 2, InvalidArgument, "fallback policy must be 0, 1 or 2");

@@ -174,7 +174,9 @@ std::shared_ptr<nn::TransformerLM> load_model(const std::string& path, const Dev
     const Json& meta = r.metadata();
     std::string kind = meta.get("kind", std::string());
     BC_CHECK(kind == "model" || kind == "training_state", InvalidArgument, path + " does not contain a model");
-    Json cfg = kind == "model" ? meta["config"] : meta["extra"]["model_config"];
+    Json cfg = kind == "model"                  ? meta["config"]
+               : meta["model_config"].is_object() ? meta["model_config"]
+                                                   : meta["extra"]["model_config"];
     BC_CHECK(cfg.is_object(), InvalidArgument, path + " lacks a model configuration");
     nn::InitOptions init;
     init.device = device;
