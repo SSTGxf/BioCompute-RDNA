@@ -6,6 +6,7 @@
 #include "bc_embedded_kernels.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -61,6 +62,23 @@ void close_library(void* lib) {
 #else
     dlclose(lib);
 #endif
+}
+
+// Process exit: drivers (e.g. Mesa) may tear themselves down through their
+// own atexit handlers before static objects holding Vulkan devices are
+// destroyed. An atexit handler registered after device creation runs first,
+// waits for the GPU and then turns further Vulkan teardown into no-ops (the
+// OS reclaims everything at exit).
+std::atomic<bool> g_exiting{false};
+std::mutex g_live_mutex;
+std::vector<VulkanBackend*>& live_backends() {
+    static std::vector<VulkanBackend*> v;
+    return v;
+}
+void on_process_exit() {
+    std::lock_guard<std::mutex> lock(g_live_mutex);
+    for (auto* b : live_backends()) b->wait_idle_for_exit();
+    g_exiting.store(true);
 }
 
 std::string version_string(uint32_t v) {
@@ -121,6 +139,7 @@ Capabilities describe(const VulkanInstance& inst, VkPhysicalDevice phys) {
 }  // namespace
 
 VulkanInstance::~VulkanInstance() {
+    if (g_exiting.load()) return;  // leave the loader alone during process exit
     if (instance && fn.vkDestroyInstance) fn.vkDestroyInstance(instance, nullptr);
     close_library(library);
 }
@@ -340,11 +359,32 @@ VulkanBackend::VulkanBackend(std::shared_ptr<VulkanInstance> instance, int index
     for (const auto& k : kEmbeddedKernels) code_[k.name] = std::vector<uint32_t>(k.words, k.words + k.count);
     dummy_ = create_alloc(256, false);
     BC_CHECK(dummy_.buffer != VK_NULL_HANDLE, OutOfMemory, "cannot allocate Vulkan placeholder buffer");
+    {
+        std::lock_guard<std::mutex> lock(g_live_mutex);
+        live_backends().push_back(this);
+        static std::once_flag registered;
+        std::call_once(registered, [] { std::atexit(on_process_exit); });
+    }
+}
+
+void VulkanBackend::wait_idle_for_exit() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!dev_ || lost_) return;
+    try {
+        submit_frame();
+    } catch (...) {
+    }
+    fn_.vkDeviceWaitIdle(dev_);
 }
 
 VulkanBackend::~VulkanBackend() {
+    {
+        std::lock_guard<std::mutex> live(g_live_mutex);
+        auto& v = live_backends();
+        v.erase(std::remove(v.begin(), v.end(), this), v.end());
+    }
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    if (!dev_) return;
+    if (!dev_ || g_exiting.load()) return;
     if (!lost_) {
         try {
             synchronize();
@@ -482,6 +522,7 @@ std::shared_ptr<Buffer> VulkanBackend::allocate(size_t bytes) {
 }
 
 void VulkanBackend::release(VkAlloc a) {
+    if (g_exiting.load()) return;  // driver may already be torn down
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     {
         std::lock_guard<std::mutex> s(stats_mutex_);

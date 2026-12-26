@@ -17,6 +17,7 @@ int main(int argc, char** argv) {
     }
     Context ctx;
     ctx.name = name;
+    std::cout << "RUN " << name << " on " << device << std::endl;
     try {
         ctx.device = bc::Device::parse(device);
         if (ctx.device.kind == bc::DeviceKind::Vulkan) {
@@ -30,15 +31,15 @@ int main(int argc, char** argv) {
         it->second(ctx);
         if (ctx.device.kind == bc::DeviceKind::Vulkan) {
             auto stats = bc::get_backend(ctx.device)->stats();
-            std::cout << "device_stats " << stats.to_json() << "\n";
+            std::cout << "device_stats " << stats.to_json() << std::endl;
         }
     } catch (const Skip& s) {
         std::cout << "SKIP " << name << ": " << s.reason << "\n";
         return 77;
     } catch (const std::exception& e) {
-        std::cout << "FAIL " << name << " on " << device << ": " << e.what() << "\n";
+        std::cout << "FAIL " << name << " on " << device << ": " << e.what() << std::endl;
         return 1;
     }
-    std::cout << "PASS " << name << " on " << device << "\n";
+    std::cout << "PASS " << name << " on " << device << std::endl;
     return 0;
 }

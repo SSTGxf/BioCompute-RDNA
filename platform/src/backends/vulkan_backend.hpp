@@ -145,6 +145,7 @@ public:
     BackendStats stats() const override;
 
     void release(VkAlloc alloc);
+    void wait_idle_for_exit();
     // Native handles for acceleration providers recording into this stream.
     VkDevice vk_device() const { return dev_; }
     VkPhysicalDevice vk_physical() const { return phys_; }
