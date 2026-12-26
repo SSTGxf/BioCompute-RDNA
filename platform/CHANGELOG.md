@@ -1,4 +1,4 @@
-# Changelog
+# BioCompute Platform changelog
 
 Entries describe what exists in the source tree. Release milestones are declared only when their requirements are met; see `docs/PLATFORM-ARCHITECTURE.md` for validation levels.
 

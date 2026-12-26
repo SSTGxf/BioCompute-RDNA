@@ -7,8 +7,8 @@ BioCompute (the platform) and Apex Tech (the acceleration engine) are developed 
 | Area | Owner | Files |
 |---|---|---|
 | Apex Tech V2.x / V3 kernels, executables, Control Center V1, `ci.yml` | Apex Tech development | `src/`, `shaders/`, `tests/`, `tools/` (existing), `.github/workflows/ci.yml` |
-| Platform runtime, SDK, Studio, `platform.yml` | BioCompute platform | `platform/`, `tools/studio/`, `tools/build_studio.ps1`, `.github/workflows/platform.yml`, `docs/PLATFORM-*.md`, this file |
-| Shared | both | root `CMakeLists.txt` (platform is one appended `add_subdirectory` block), `README.md`, `CHANGELOG.md` |
+| Platform runtime, SDK, Studio, `platform.yml` | BioCompute platform | `platform/` (including `platform/CHANGELOG.md`), `tools/studio/`, `tools/build_studio.ps1`, `.github/workflows/platform.yml`, `docs/PLATFORM-*.md`, this file |
+| Shared | both | root `CMakeLists.txt` (the platform adds one `add_subdirectory` block right after `enable_testing()`), `README.md` (the platform appends one section at the end); the root `CHANGELOG.md` belongs to the Apex Tech branch |
 
 The platform branch changes no Apex source, shader, test or tool. Apex V2.2 executables build and pass their 93 CTest cases unchanged with the platform enabled (91 passed, 2 subgroup-size skips, identical to `main` on Lavapipe).
 
