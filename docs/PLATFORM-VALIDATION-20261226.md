@@ -36,6 +36,18 @@ About 880 tokens/s on 2 CPU threads; 215 s wall time. A 24-token sample after 15
 
 Cross-compiled with MinGW-w64 GCC 13 (posix threads): `biocompute.dll` imports only KERNEL32 and msvcrt; executables additionally import `biocompute.dll`. **Not executed**: Wine in the sandbox failed to start (`free(): invalid pointer` even for `cmd /c echo`). Windows execution is covered by the MSVC CI job (CPU tests) and must be confirmed on the physical machine with `run_platform_tests.ps1`.
 
+## GitHub Actions (commit d5010cc, run 51988827294)
+
+| Job | Result |
+|---|---|
+| linux-lavapipe (Ubuntu 24.04, Mesa 25.2.8 Lavapipe) | 57/57 platform tests (3 device-only skips on CPU), SDK selftest and quickstart on gpu:0 passed |
+| linux-cpu-only (`BIOCOMPUTE_WITH_VULKAN=OFF`) | 37 CPU tests passed (3 device-only skips) |
+| windows-mingw-package | Windows x64 package artifact built |
+| windows-msvc (windows-latest, MSVC, prebuilt kernels) | 56 tests: all CPU tests, examples and CLI end-to-end passed; GPU tests skipped (no GPU on hosted runners) |
+| BioCompute Vulkan CI (existing `ci.yml`, root build incl. platform) | passed |
+
+The first CI run (commit 35fe0a5) crashed once in `platform.gpu.dev_module_to_device_keeps_identity` on the 4-core runner, without output, and could not be reproduced locally (30/30 passes; clean under AddressSanitizer/UBSan). Commit d5010cc made Vulkan teardown safe during process exit and the runner flush its output; the next run passed. If the crash recurs, the flushed `RUN`/`PASS` lines will show whether it happens during the test or at exit.
+
 ## Not validated
 
 Physical RX 5700 XT (correctness, throughput, memory, stability), RX 9070 XT, native Windows runtime, Studio rendering on Windows, multi-GPU, INT8 accuracy on a trained Sinclair model, Apex Tech provider (not yet written).
