@@ -1,6 +1,7 @@
 // Used when BioCompute is built without Vulkan support: GPU devices are
 // reported as unavailable and every op runs on the CPU reference backend.
 #include "../internal.hpp"
+#include "biocompute/vulkan_interop.hpp"
 
 namespace bc {
 namespace detail {
@@ -19,4 +20,8 @@ std::vector<VulkanSummary> vulkan_enumerate(std::string* reason) {
 void register_vulkan_kernels() {}
 
 }  // namespace detail
+
+bool vulkan_handles(const Device&, VulkanHandles*) { return false; }
+void* vulkan_buffer(const Tensor&) { fail(ErrorCode::Unsupported, "built without Vulkan support"); }
+
 }  // namespace bc

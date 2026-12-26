@@ -6,6 +6,17 @@ Independent Vulkan compute and language-model training research, focused on the 
 
 **Branch status: v0.9.6 feature candidate; automated and physical release validation required.** See [V2.2 notes](docs/BIOCOMPUTE-V096.md). The RDNA4 profile remains on its existing V2.1 path. See [RDNA4 support](docs/BIOCOMPUTE-V0951-RDNA4.md). The optimized path is opt-in (`fast_path=1`); see [v0.9.5 engineering notes](docs/BIOCOMPUTE-V095-DEV.md) for current implementation and remaining gates. The historical v0.9.4.1 baseline is retained below. **Baseline release status: developer preview.** Small-model numerical validation and integration tests have passed on software Vulkan; v0.9.4 also has collaborator-reported physical RX 5700 XT regression and GEMM results. The operator-reported v0.9.4.1 full Sinclair 1,000-step RX 5700 XT run passed at about 977 tokens/s; v0.9.5 and initial v0.9.6 have operator-reported physical tests. Initial v0.9.6 stock-power 100-step result: 92/92 tests, 5907.16 end-to-end tokens/s, loss 7.00731. The final deep V2.2 candidate and RX 9070 XT profile still require physical validation. Only stock-clock/stock-power evidence counts toward release targets.
 
+### BioCompute Platform 0.9.7-dev (branch `biocompute/platform-next`)
+
+A general-purpose framework now sits beside the Apex Tech runtime in [`platform/`](platform/README.md): tensor library, automatic differentiation, neural network modules, training and inference runtimes, a backend-independent device layer (CPU reference + Vulkan), a C++ API, stable C ABI and Python SDK, the PyTorch-free `biocompute_lm` tool and [BioCompute Studio](tools/studio/README.md). Apex Tech remains the acceleration engine and integrates through [a provider interface and weight interchange](docs/APEX-INTERFACE.md); no Apex source changed. **Validated on the CPU reference and Lavapipe software Vulkan only; physical RX 5700 XT validation is pending.** [Architecture](docs/PLATFORM-ARCHITECTURE.md) · [Changelog](CHANGELOG.md)
+
+```python
+import biocompute as bc
+device = bc.device("gpu:0")
+model = bc.nn.Sequential(bc.nn.Linear(640, 2560), bc.nn.GELU(), bc.nn.Linear(2560, 640)).to(device)
+optimizer = bc.optim.AdamW(model.parameters(), lr=0.001)
+```
+
 [Windows Control Center builds](https://github.com/SSTGxf/BioCompute-RDNA/actions/workflows/control-center.yml) · [Installation guide](docs/BIOCOMPUTE-V0941.md) · [Apex Tech V2](docs/APEX-TECH-V2.md) · [Validated CI run](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715147)
 
 ## Download and run

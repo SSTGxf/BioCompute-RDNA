@@ -1,6 +1,7 @@
 // Vulkan backend: dynamically loaded Vulkan 1.1, caching allocator, lazily
 // batched command submission with two frames in flight, embedded SPIR-V.
 #include "vulkan_backend.hpp"
+#include "biocompute/vulkan_interop.hpp"
 
 #include "bc_embedded_kernels.hpp"
 
@@ -808,4 +809,22 @@ VulkanBackend& vk_backend(const Tensor& t) {
 VkBuffer vk_buffer(const Tensor& t) { return static_cast<VkBuf*>(t.storage()->buffer.get())->alloc.buffer; }
 
 }  // namespace detail
+
+bool vulkan_handles(const Device& device, VulkanHandles* out) {
+    if (device.kind != DeviceKind::Vulkan || !out) return false;
+    auto backend = std::dynamic_pointer_cast<detail::VulkanBackend>(get_backend(device));
+    if (!backend) return false;
+    auto inst = detail::vulkan_instance();
+    out->instance = reinterpret_cast<void*>(inst->instance);
+    out->physical_device = reinterpret_cast<void*>(backend->vk_physical());
+    out->device = reinterpret_cast<void*>(backend->vk_device());
+    out->queue_family = backend->queue_family();
+    out->api_version = inst->api_version;
+    return true;
+}
+
+void* vulkan_buffer(const Tensor& tensor) {
+    return reinterpret_cast<void*>(detail::vk_buffer(tensor));
+}
+
 }  // namespace bc

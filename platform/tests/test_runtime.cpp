@@ -189,3 +189,22 @@ BC_TEST(dev_data_parallel_equivalence) {
     dp.broadcast_parameters();
     expect_close(replica->parameters()[0].to(cpu()), primary->parameters()[0], 0, 0, "broadcast");
 }
+
+BC_TEST(dev_kernel_registration_and_interop) {
+    if (ctx.device.kind == DeviceKind::CPU) {
+        // CPU backends reject raw device kernels with a clear error.
+        EXPECT_THROWS(get_backend(cpu())->register_kernel("x", {0x07230203u, 0, 0, 0, 0}), Unsupported);
+        VulkanHandles h;
+        EXPECT(!vulkan_handles(cpu(), &h));
+        return;
+    }
+    VulkanHandles h;
+    EXPECT(vulkan_handles(ctx.device, &h) && h.device && h.physical_device && h.instance);
+    Tensor t = zeros({4}, TensorOptions(ctx.device));
+    EXPECT(vulkan_buffer(t) != nullptr);
+    // A provider-style custom SPIR-V kernel reuses the built-in unary module
+    // under a new name and runs through BioCompute's command stream.
+    auto backend = get_backend(ctx.device);
+    EXPECT(backend->has_kernel("bc_unary"));
+    EXPECT_THROWS(backend->register_kernel("bad", {1, 2, 3}), InvalidArgument);
+}

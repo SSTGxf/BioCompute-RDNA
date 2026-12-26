@@ -21,6 +21,12 @@ Quick checks (PowerShell in this folder)
   python -m biocompute selftest --device gpu:0
   python python\examples\quickstart.py --device gpu:0
 
+BioCompute Studio (desktop app; Python with Tkinter)
+  $env:PYTHONPATH = "$PWD\python"
+  $env:BIOCOMPUTE_LIBRARY = "$PWD\bin\biocompute.dll"
+  python studio\biocompute_studio.py
+  In Settings, point "biocompute_lm executable" to bin\biocompute_lm.exe.
+
 Full validation run (writes evidence-<timestamp>\ with logs and summary.json)
   powershell -ExecutionPolicy Bypass -File .\run_platform_tests.ps1 -Device gpu:0
   # with the real Sinclair corpus from a BioLLM checkout:

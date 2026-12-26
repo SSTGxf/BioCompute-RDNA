@@ -23,3 +23,4 @@
 #include "biocompute/optim.hpp"
 #include "biocompute/tensor.hpp"
 #include "biocompute/train.hpp"
+#include "biocompute/vulkan_interop.hpp"
