@@ -514,7 +514,7 @@ std::vector<Tensor> vk_clip_scale(const std::vector<Tensor>& in, const Attrs& at
 }  // namespace
 
 void register_vulkan_kernels() {
-    auto& R = registry();
+    auto& R = raw_registry();
     auto K = [&](const char* op, KernelFn fn) { R.set_kernel(op, DeviceKind::Vulkan, std::move(fn)); };
     K("unary", vk_unary);
     K("binary", vk_binary);

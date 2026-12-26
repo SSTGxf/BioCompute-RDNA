@@ -65,6 +65,9 @@ inline double now_ms() {
     return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
 }
 
+// Raw device transfer outside autograd and tracing (defined in runtime.cpp).
+Tensor transfer(const Tensor& t, const Device& target);
+
 // Tensor that shares data with t but has no autograd history.
 Tensor alias(const Tensor& t);
 Tensor empty_like(const Tensor& t, DType dtype);
@@ -72,6 +75,13 @@ Tensor empty_on(const Shape& shape, DType dtype, const Device& device);
 
 // Dispatcher nesting depth (graph tracing records depth-0 calls only).
 int& dispatch_depth();
+
+// Device whose kernel is currently executing (CPU kernels allocate outputs on
+// the same logical CPU device as their inputs).
+Device& kernel_device();
+
+// Registry without lazy registration (used while registering built-ins).
+OpRegistry& raw_registry();
 
 }  // namespace detail
 }  // namespace bc

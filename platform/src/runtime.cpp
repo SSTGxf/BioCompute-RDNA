@@ -16,9 +16,20 @@
 namespace bc {
 
 // ---- registry ------------------------------------------------------------------
-OpRegistry& registry() {
+namespace detail {
+OpRegistry& raw_registry() {
     static OpRegistry r;
     return r;
+}
+Device& kernel_device() {
+    thread_local Device d = cpu();
+    return d;
+}
+}  // namespace detail
+
+OpRegistry& registry() {
+    detail::ensure_ops_registered();
+    return detail::raw_registry();
 }
 
 void OpRegistry::define(OpSchema schema) {
@@ -270,6 +281,11 @@ std::vector<Tensor> run_kernel(const OpSchema& s, std::vector<Tensor> inputs, co
         auto it = s.kernels.find(kind);
         if (it != s.kernels.end()) {
             try {
+                struct KernelDeviceGuard {
+                    Device prev;
+                    explicit KernelDeviceGuard(const Device& d) : prev(detail::kernel_device()) { detail::kernel_device() = d; }
+                    ~KernelDeviceGuard() { detail::kernel_device() = prev; }
+                } guard(backend.device());
                 double t0 = detail::now_ms();
                 auto outs = it->second(inputs, attrs);
                 backend.record_op(s.name, detail::now_ms() - t0);
@@ -299,7 +315,6 @@ uint64_t next_sequence() {
 }  // namespace
 
 std::vector<Tensor> call(const std::string& op, const std::vector<Tensor>& inputs, const Attrs& attrs) {
-    detail::ensure_ops_registered();
     const OpSchema& s = registry().find(op);
     BC_CHECK(s.num_inputs < 0 || int(inputs.size()) == s.num_inputs, InvalidArgument,
              "operation '" + op + "' expects " + std::to_string(s.num_inputs) + " inputs, got " +

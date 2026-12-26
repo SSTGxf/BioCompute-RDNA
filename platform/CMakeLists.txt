@@ -30,7 +30,8 @@ set(BC_SOURCES
   src/train.cpp
   src/inference.cpp
   src/distributed.cpp
-  src/c_api.cpp)
+  src/c_api.cpp
+  src/json.cpp)
 
 set(BC_KERNELS bc_unary bc_binary bc_matmul bc_reduce bc_softmax bc_norm bc_embedding bc_xent bc_optim bc_cast)
 

@@ -74,7 +74,7 @@ void* storage_base(const Tensor& t) {
     return static_cast<CpuBuffer*>(t.storage()->buffer.get())->data;
 }
 
-Tensor out_like(const Shape& shape, DType dt) { return empty(shape, TensorOptions(cpu()).with_dtype(dt)); }
+Tensor out_like(const Shape& shape, DType dt) { return empty(shape, TensorOptions(kernel_device()).with_dtype(dt)); }
 
 // Contiguous copy / cast of a strided tensor.
 Tensor strided_copy(const Tensor& x, DType out_dtype) {
@@ -641,7 +641,7 @@ std::vector<Tensor> k_embedding_backward(const std::vector<Tensor>& in, const At
     int64_t D = g.shape().back(), n = idx.numel();
     return with_float(g.dtype(), "embedding_backward", [&](auto tag) {
         using T = decltype(tag);
-        Tensor out = zeros({V, D}, TensorOptions(cpu()).with_dtype(g.dtype()));
+        Tensor out = zeros({V, D}, TensorOptions(kernel_device()).with_dtype(g.dtype()));
         const T* gp = cpu_data<T>(g);
         const int32_t* ip = cpu_data<int32_t>(idx);
         T* o = cpu_data<T>(out);
@@ -827,7 +827,7 @@ std::vector<Tensor> k_linear_int8(const std::vector<Tensor>& in, const Attrs&) {
 }  // namespace
 
 void register_cpu_kernels() {
-    auto& R = registry();
+    auto& R = raw_registry();
     auto K = [&](const char* op, KernelFn fn) { R.set_kernel(op, DeviceKind::CPU, std::move(fn)); };
     K("contiguous", k_contiguous);
     K("cast", k_cast);

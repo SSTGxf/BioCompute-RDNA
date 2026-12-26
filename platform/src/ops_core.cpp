@@ -10,8 +10,6 @@
 namespace bc {
 namespace detail {
 
-Tensor transfer(const Tensor& t, const Device& target);  // runtime.cpp
-
 StridedIndexer::StridedIndexer(const Shape& s, const std::vector<const Tensor*>& operands) : shape(s) {
     for (const Tensor* t : operands) {
         strides.push_back(broadcast_strides(*t, s));
@@ -75,7 +73,15 @@ Tensor unary(const Tensor& x, const std::string& fn, double a = 0, double b = 0)
     return call1("unary", {x}, at);
 }
 
-Tensor binary(const Tensor& x, const Tensor& y, const std::string& fn, double a = 0, double b = 0) {
+int float_rank(DType t) { return t == DType::F16 ? 1 : t == DType::F32 ? 2 : t == DType::F64 ? 3 : 0; }
+
+Tensor binary(const Tensor& x0, const Tensor& y0, const std::string& fn, double a = 0, double b = 0) {
+    // Type promotion between floating dtypes (f16 < f32 < f64).
+    Tensor x = x0, y = y0;
+    if (x.dtype() != y.dtype() && float_rank(x.dtype()) && float_rank(y.dtype())) {
+        if (float_rank(x.dtype()) < float_rank(y.dtype())) x = x.to(y.dtype());
+        else y = y.to(x.dtype());
+    }
     Attrs at;
     at.s("fn", fn);
     if (a != 0) at.f("a", a);
@@ -84,7 +90,7 @@ Tensor binary(const Tensor& x, const Tensor& y, const std::string& fn, double a 
 }
 
 void define_views() {
-    auto& R = registry();
+    auto& R = raw_registry();
     {
         OpSchema s;
         s.name = "view";
@@ -195,7 +201,7 @@ void define_views() {
 }
 
 void define_data_ops() {
-    auto& R = registry();
+    auto& R = raw_registry();
     {
         OpSchema s;
         s.name = "contiguous";
@@ -305,7 +311,7 @@ void define_data_ops() {
 }
 
 void define_math_ops() {
-    auto& R = registry();
+    auto& R = raw_registry();
     {
         OpSchema s;
         s.name = "unary";
@@ -553,7 +559,7 @@ void register_core_ops() {
     define_data_ops();
     define_math_ops();
     // slice: record input shape in attrs by routing through a generic wrapper.
-    auto& R = registry();
+    auto& R = raw_registry();
     OpSchema slice = R.find("slice");
     slice.save_inputs = true;
     slice.backward = [](const GradContext& c) {
@@ -825,7 +831,10 @@ Tensor scaled_dot_product_attention(const Tensor& q, const Tensor& k, const Tens
     int64_t d = q.shape().back();
     int64_t tq = q.shape()[size_t(q.dim() - 2)], tk = k.shape()[size_t(k.dim() - 2)];
     Tensor scores = mul_scalar(matmul(q, k.transpose(-2, -1)), 1.0 / std::sqrt(double(d)));
-    if (causal) scores = add(scores, causal_mask(tq, tk, q.device()));
+    if (causal) {
+        Tensor mask = causal_mask(tq, tk, q.device());
+        scores = add(scores, mask.dtype() == scores.dtype() ? mask : mask.to(scores.dtype()));
+    }
     if (attn_mask.defined()) scores = add(scores, attn_mask);
     Tensor p = softmax(scores, -1);
     p = dropout(p, dropout_p, training, rng);

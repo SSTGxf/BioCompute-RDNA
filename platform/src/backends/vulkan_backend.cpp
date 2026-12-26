@@ -656,10 +656,12 @@ void VulkanBackend::read(const Buffer& src, size_t offset, void* dst, size_t byt
     VkBufferCopy region{offset, 0, bytes};
     fn_.vkCmdCopyBuffer(f.cmd, s.alloc.buffer, st.buffer, 1, &region);
     barrier(f.cmd, true);
-    f.staging.push_back(st);
     submit_frame();
     wait_frame(frames_[idx]);
+    // Copy out before the staging buffer can be recycled.
     std::memcpy(dst, st.mapped, bytes);
+    if (staging_cache_.size() < 32) staging_cache_.emplace(st.capacity, st);
+    else destroy_alloc(st);
     std::lock_guard<std::mutex> l(stats_mutex_);
     ++stats_.downloads;
     stats_.download_bytes += bytes;
