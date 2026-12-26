@@ -1,5 +1,12 @@
 # BioCompute-RDNA
 
+<p align="center">
+  <img src="https://img.shields.io/badge/TYPE-Training-17b8a6?style=for-the-badge" alt="TYPE Training" />
+  <img src="https://img.shields.io/badge/GPU-RX%205700%20XT-64748b?style=for-the-badge" alt="GPU RX 5700 XT" />
+  <img src="https://img.shields.io/badge/API-Vulkan-2563eb?style=for-the-badge" alt="API Vulkan" />
+  <img src="https://img.shields.io/badge/ARCH-RDNA%201-22c55e?style=for-the-badge" alt="ARCH RDNA 1" />
+</p>
+
 **BioCompute v0.9.6 candidate | Apex Tech V2.2 | Control Center V1 | Native Runtime API V1**
 
 Independent Vulkan compute and language-model training research, focused on the AMD Radeon RX 5700 XT (Navi 10 / RDNA 1). BioCompute combines a native transformer training runtime, a Windows desktop control center and reproducible GPU compute benchmarks. Its first model target is Sinclair from BioLLM.
