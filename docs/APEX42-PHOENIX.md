@@ -187,6 +187,13 @@ step. V4.1 reported 1,837 for both half modes on the RX 5700 XT.
 * Publication: flush, `fsync`/`_commit`, atomic rename; sidecar written the same way.
   A stale `.partial` from an interrupted write is removed (`checkpoint_v3_stale_partial_removed=`).
   `checkpoint_keep=N` keeps the newest N periodic checkpoints.
+* Software Vulkan, Sinclair 147M (1.76 GB of weights and moments, beyond V4.1's 1 GiB async
+  limit, so V4.1 writes it synchronously): V3 streams it in 64 MiB chunks from a 16-buffer VRAM
+  snapshot and both checkpoints and sidecars are bit-identical to V4.1's. In that 2-step run the
+  periodic stream had no training steps to hide behind, so total blocking was 7.8 s vs 8.3 s for
+  V4.1; the sequential FNV-1a digest (~0.6 GB/s on this CPU) dominates. With realistic intervals
+  the periodic checkpoint blocks only for the VRAM snapshot copy; the final checkpoint stays
+  blocking. Hardware numbers come from the evidence package.
 * Timers: `checkpoint_v3_snapshot_s`, `_transfer_s`, `_serialize_s`, `_checksum_s`, `_blocking_s`.
   The final checkpoint is always written blocking. On PCIe Gen 2 x4 the device snapshot keeps the
   slow link off the training critical path; the probe reports the real host↔device bandwidth.
