@@ -1,5 +1,6 @@
 param([string]$Build = "build", [string]$Output = "package", [string]$Python = "python", [switch]$SkipControlCenter, [switch]$SkipConfigure, [switch]$Zip)
-# Assembles the BioCompute v0.9.7.1 / Apex Tech V3.1 Windows hardware-test package:
+# Assembles the BioCompute Apex Tech V4.2 "Project Phoenix" Windows hardware-test package
+# (V3.1 and V4.1 entry points retained):
 # Control Center, native executables, compiled SPIR-V, Python tools and tests, docs and the
 # single test entry point run_apex_v31_hardware_tests.ps1. Nothing here changes GPU settings.
 $ErrorActionPreference = "Stop"
@@ -16,7 +17,7 @@ try {
     if (-not (Test-Path $native)) { $native = $Build }
     New-Item -ItemType Directory -Force $Output | Out-Null
     $suffix = if ($IsLinux -or $IsMacOS) { "" } else { ".exe" }
-    foreach ($name in @("biocompute_apex_v2","biocompute_apex_v3_gemm","biocompute_v22_kernel_test","biocompute_apex","biocompute_info","biocompute_tune","biocompute_apex_matrix","biocompute_apex_matrix_low")) {
+    foreach ($name in @("biocompute_apex_v2","biocompute_phoenix_probe","biocompute_bandwidth","biocompute_apex_v3_gemm","biocompute_v22_kernel_test","biocompute_apex","biocompute_info","biocompute_tune","biocompute_apex_matrix","biocompute_apex_matrix_low")) {
         $path = Join-Path $native "$name$suffix"
         if (Test-Path $path) { Copy-Item $path $Output -Force } else { Write-Warning "Not built: $name" }
     }
@@ -25,14 +26,15 @@ try {
     if (-not $SkipControlCenter) { Copy-Item "dist/BioCompute-Control-Center.exe" $Output -Force }
     $tools = Join-Path $Output "tools"; $tests = Join-Path $Output "tests"; $docs = Join-Path $Output "docs"
     New-Item -ItemType Directory -Force $tools, $tests, $docs | Out-Null
-    foreach ($file in @("biocompute_cli.py","compare_v095.py","apex_profile_report.py","catalyst_adapter.py","apex_compiler.py","sinclair_benchmark.py","endurance_report.py","run_apex_v31_hardware_tests.ps1","run_apex_v3_hardware_tests.ps1")) { Copy-Item (Join-Path "tools" $file) $tools -Force }
-    foreach ($file in @("test_apex_v31.py","test_apex_compiler.py","test_apex_v3.py","test_apex_v095.py","test_apex_v2_resume.py","test_native_integration.py")) { Copy-Item (Join-Path "tests" $file) $tests -Force }
-    foreach ($file in @("BIOCOMPUTE-V0971.md","BIOCOMPUTE-V097.md","BIOCOMPUTE-V096.md","BIOCOMPUTE-V095-DEV.md","BIOCOMPUTE-V0951-RDNA4.md","BIOCOMPUTE-V0941.md")) { Copy-Item (Join-Path "docs" $file) $docs -Force }
+    foreach ($file in @("apex42.py","apex41.py","phoenix_kernels.py","phoenix_rga.py","biocompute_cli.py","compare_v095.py","apex_profile_report.py","catalyst_adapter.py","apex_compiler.py","sinclair_benchmark.py","endurance_report.py","run_apex_v31_hardware_tests.ps1","run_apex_v3_hardware_tests.ps1")) { Copy-Item (Join-Path "tools" $file) $tools -Force }
+    foreach ($file in @("test_apex42.py","test_apex42_runner.py","test_phoenix_tools.py","test_apex_v31.py","test_apex_compiler.py","test_apex_v3.py","test_apex_v095.py","test_apex_v2_resume.py","test_native_integration.py")) { Copy-Item (Join-Path "tests" $file) $tests -Force }
+    foreach ($file in @("APEX42-PHOENIX.md","APEX41.md","BIOCOMPUTE-V0971.md","BIOCOMPUTE-V097.md","BIOCOMPUTE-V096.md","BIOCOMPUTE-V095-DEV.md","BIOCOMPUTE-V0951-RDNA4.md","BIOCOMPUTE-V0941.md")) { Copy-Item (Join-Path "docs" $file) $docs -Force }
     Copy-Item "CHANGELOG.md" $Output -Force
+    foreach ($file in @("Test-Apex42.cmd","Test-Apex41.cmd")) { Copy-Item $file $Output -Force }
     New-Item -ItemType Directory -Force (Join-Path $Output "shaders") | Out-Null
     # Shader sources for catalyst_adapter.py sweeps and apex_compiler.py; glslc bundled so the
     # operator does not need the Vulkan SDK (glslc is Apache-2.0, part of the LunarG SDK).
-    foreach ($file in @("apex_v3_gemm.comp","apex_v31_gemm_f16.comp")) { Copy-Item (Join-Path "shaders" $file) (Join-Path $Output "shaders") -Force }
+    foreach ($file in @("apex_v3_gemm.comp","apex_v31_gemm_f16.comp","phoenix_gemm_f16.comp","phoenix_step.comp","phoenix_v5_variants.txt")) { Copy-Item (Join-Path "shaders" $file) (Join-Path $Output "shaders") -Force }
     $glslc = $null
     if ($env:VULKAN_SDK) { foreach ($c in @((Join-Path $env:VULKAN_SDK "Bin/glslc.exe"), (Join-Path $env:VULKAN_SDK "bin/glslc"))) { if (Test-Path $c) { $glslc = $c; break } } }
     if (-not $glslc) { $cmd = Get-Command glslc -ErrorAction SilentlyContinue; if ($cmd) { $glslc = $cmd.Source } }
@@ -43,27 +45,29 @@ try {
     $dirty = (git status --porcelain --untracked-files=no 2>$null)
     if (-not $commit) { $commit = "unknown" }
     Set-Content -Path (Join-Path $Output "SOURCE_COMMIT.txt") -Value ($commit + $(if ($dirty) { " (uncommitted changes)" } else { "" })) -Encoding ASCII
-    $cache = Join-Path $Build "CMakeCache.txt"; $info = @("version=0.9.7.1", "apex=V3.1")
+    $cache = Join-Path $Build "CMakeCache.txt"; $info = @("version=0.9.8-phoenix", "apex=V4.2.0-phoenix")
     if (Test-Path $cache) { foreach ($k in @("CMAKE_BUILD_TYPE","CMAKE_GENERATOR","CMAKE_CXX_COMPILER","CMAKE_CXX_COMPILER_VERSION","Vulkan_GLSLC_EXECUTABLE","Vulkan_LIBRARY")) { $m = Select-String -Path $cache -Pattern "^$($k):[A-Z]+=(.*)$" | Select-Object -First 1; if ($m) { $info += "$k=$($m.Matches[0].Groups[1].Value)" } } }
     $info += "config=Release"
     if ($glslc) { $info += "glslc=" + ((& $glslc --version 2>$null | Select-Object -First 1) -join "") }
     $info += "packaged_at=" + (Get-Date).ToString("o")
     Set-Content -Path (Join-Path $Output "BUILD_INFO.txt") -Value $info -Encoding ASCII
     @"
-BioCompute v0.9.7.1 / Apex Tech V3.1 hardware-test package
+BioCompute Apex Tech V4.2 "Project Phoenix" hardware-test package
 
-1. Run at factory GPU settings. Nothing in this package changes clocks, voltage, fans, power or drivers.
-2. From this folder, run ONE command (about 20-40 minutes on an RX 5700 XT):
-     powershell -ExecutionPolicy Bypass -File tools\run_apex_v31_hardware_tests.ps1 -StockAttested
-   (omit -StockAttested if clocks or power limits are not at factory settings)
-3. Send back the apex-v31-evidence-<time>.zip it prints.
+1. Run at factory GPU settings. Nothing in this package changes clocks, voltage, fans, power,
+   firmware or drivers. Close other GPU applications.
+2. From this folder, run ONE command (prebuilt binaries are used; no compiler needed):
+     Test-Apex42.cmd --quick                     (about 5 minutes)
+     Test-Apex42.cmd --model 54 --steps 100      (three repeats of FP32, mixed and packed FP16)
+     Test-Apex42.cmd --model 147 --steps 100
+     Test-Apex42.cmd --dual --steps 100          (two adapters: independent jobs, not data-parallel)
+     Test-Apex42.cmd --tune standard
+     Test-Apex42.cmd --full                      (everything above plus regression; can take hours)
+3. Send back the apex42-evidence-<time>.zip it prints. It contains logs, JSON/CSV and a
+   Markdown summary; no checkpoints, no corpora. Review it before sharing.
 
-Optional: add -Train train.u32 -Val val.u32 for real-corpus training, or -Tune for the Catalyst
-hardware sweep (adds an Adaptive arm; can take hours). Longer Sinclair runs need a passed 100-step
-summary: -SinclairSteps 1000 -RequirePassed <previous evidence>\sinclair_synthetic\summary.json
-
-Requires: AMD driver with Vulkan and Python 3.10+. Watch GPU temperature yourself; the script
-does not read sensors. See docs\BIOCOMPUTE-V0971.md for details and limitations.
+Requires: AMD driver with Vulkan and Python 3.9+. Watch GPU temperature yourself; the runner
+does not read sensors. See docs\APEX42-PHOENIX.md for details and limitations.
 "@ | Set-Content -Path (Join-Path $Output "README-HARDWARE-TEST.txt") -Encoding UTF8
     if ($Zip) { Compress-Archive -Path (Join-Path $Output "*") -DestinationPath "$Output.zip" -Force }
     Write-Host "Package: $Output (select this folder as Build/shader directory)"

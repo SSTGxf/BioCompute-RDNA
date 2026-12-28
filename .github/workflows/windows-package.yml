@@ -30,7 +30,7 @@ jobs:
       - name: Check package contents
         shell: pwsh
         run: |
-          foreach ($f in @("biocompute_apex_v2.exe","biocompute_apex_v3_gemm.exe","biocompute_info.exe","apex_v3_gemm_128x128.spv","apex_v3_optimizer.spv","apex_v31_f16_128x128_acc16.spv","BioCompute-Control-Center.exe","tools/run_apex_v31_hardware_tests.ps1","tools/sinclair_benchmark.py","tools/apex_compiler.py","tools/glslc.exe","tests/test_apex_v31.py","shaders/apex_v31_gemm_f16.comp","SOURCE_COMMIT.txt","BUILD_INFO.txt")) {
+          foreach ($f in @("biocompute_apex_v2.exe","biocompute_phoenix_probe.exe","p5_64x64_t128_k16_f16.spv","phoenix_step.spv","Test-Apex42.cmd","tools/apex42.py","tools/phoenix_kernels.py","biocompute_apex_v3_gemm.exe","biocompute_info.exe","apex_v3_gemm_128x128.spv","apex_v3_optimizer.spv","apex_v31_f16_128x128_acc16.spv","BioCompute-Control-Center.exe","tools/run_apex_v31_hardware_tests.ps1","tools/sinclair_benchmark.py","tools/apex_compiler.py","tools/glslc.exe","tests/test_apex_v31.py","shaders/apex_v31_gemm_f16.comp","SOURCE_COMMIT.txt","BUILD_INFO.txt")) {
             if (-not (Test-Path (Join-Path package $f))) { throw "Missing from package: $f" }
           }
           Get-Content package/SOURCE_COMMIT.txt
@@ -38,6 +38,6 @@ jobs:
           if ((Get-Content package/SOURCE_COMMIT.txt) -match "uncommitted") { throw "CI package must come from a clean tree" }
       - uses: actions/upload-artifact@v4
         with:
-          name: BioCompute-v0.9.7.1-ApexV3.1-hardware-test-package
+          name: BioCompute-ApexV4.2-Phoenix-hardware-test-package
           path: package/
           if-no-files-found: error
