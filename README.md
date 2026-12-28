@@ -4,7 +4,7 @@
   <img src="https://img.shields.io/badge/TYPE-Training-17b8a6?style=for-the-badge" alt="TYPE Training" />
   <img src="https://img.shields.io/badge/GPU-RX%205700%20XT-64748b?style=for-the-badge" alt="GPU RX 5700 XT" />
   <img src="https://img.shields.io/badge/API-Vulkan-2563eb?style=for-the-badge" alt="API Vulkan" />
-  <img src="https://img.shields.io/badge/ARCH-RDNA%201-22c55e?style=for-the-badge" alt="ARCH RDNA 1" />
+  <img src="https://img.shields.io/badge/ARCH-RDNA%201%20%2F%202-22c55e?style=for-the-badge" alt="ARCH RDNA 1 and 2" />
 </p>
 
 **Apex Tech 4.2 "Project Phoenix" · hardware-test candidate · [architecture, results and limitations](docs/APEX42-PHOENIX.md)**
@@ -21,11 +21,24 @@ One command on Windows (prebuilt package from the *BioCompute Windows hardware-t
 
 V4.2 adds a capability-based architecture dispatcher (N10/N21/N22), the GEMM V5 packed-FP16 family with measured, correctness-gated kernel selection, whole-step graph replay for mixed and packed FP16 with GPU-resident loss scaling, and a bounded streaming checkpoint engine. **No V4.2 path has run on a physical Radeon yet**; software-Vulkan and offline-compiler (RGA) results are labelled as such. V4.1 remains selectable: [V4.1 RX 6950 XT and dual-GPU instructions](docs/APEX41.md), `Test-Apex41.cmd`.
 
-Independent Vulkan compute and language-model training research, focused on the AMD Radeon RX 5700 XT (Navi 10 / RDNA 1). BioCompute combines a native transformer training runtime, a Windows desktop control center and reproducible GPU compute benchmarks. Its first model target is Sinclair from BioLLM.
+Independent Vulkan compute and language-model training research for AMD Radeon RDNA GPUs, with a native transformer runtime, Windows Control Center and reproducible benchmarks. Sinclair from [BioLLM](https://github.com/SSTGxf/BioLLM) is the primary model target.
 
-**Previous release notes for V3.1** See [V3.1 notes and one-command hardware test](docs/BIOCOMPUTE-V0971.md) and the [changelog](CHANGELOG.md). V3.1 is opt-in (`apex_v31=1`; FP16 with `mixed=1`); V3 and V2.2 remain as fallbacks. V3 notes: [BIOCOMPUTE-V097](docs/BIOCOMPUTE-V097.md). Previous: [V2.2 notes](docs/BIOCOMPUTE-V096.md). The RDNA4 profile remains on its existing V2.1 path. See [RDNA4 support](docs/BIOCOMPUTE-V0951-RDNA4.md). The optimized path is opt-in (`fast_path=1`); see [v0.9.5 engineering notes](docs/BIOCOMPUTE-V095-DEV.md) for current implementation and remaining gates. The historical v0.9.4.1 baseline is retained below. **Baseline release status: developer preview.** Small-model numerical validation and integration tests have passed on software Vulkan; v0.9.4 also has collaborator-reported physical RX 5700 XT regression and GEMM results. The operator-reported v0.9.4.1 full Sinclair 1,000-step RX 5700 XT run passed at about 977 tokens/s; v0.9.5 and initial v0.9.6 have operator-reported physical tests. Initial v0.9.6 stock-power 100-step result: 92/92 tests, 5907.16 end-to-end tokens/s, loss 7.00731. The final deep V2.2 candidate and RX 9070 XT profile still require physical validation. Only stock-clock/stock-power evidence counts toward release targets.
+## Latest physical results — Apex V4.1
 
-[Windows Control Center builds](https://github.com/SSTGxf/BioCompute-RDNA/actions/workflows/control-center.yml) · [Installation guide](docs/BIOCOMPUTE-V0941.md) · [Apex Tech V2](docs/APEX-TECH-V2.md) · [Validated CI run](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715147)
+Sinclair 54.4M, batch 8, context 128, 1,000 steps per worker.
+
+| GPU / configuration | Precision | Training tok/s | End-to-end tok/s |
+|---|---|---:|---:|
+| RX 6950 XT solo | Packed FP16 | 24,340 | 23,794 |
+| RX 6950 XT paired | Packed FP16 | 24,751 | 24,193 |
+| RX 6700 XT paired | FP32 | 17,264 | 16,868 |
+| Combined concurrent rates | Mixed workers | **42,015** | **41,062** |
+
+Both paired workers passed. These are independent jobs, not synchronized single-model training; the sum of rates is not the full-workload wall-clock throughput. Synthetic benchmark loss does not establish model intelligence.
+
+[RDNA 2 validation report](docs/RDNA2-VALIDATION-20261228.md) · [Raw 1,000-step logs](evidence/rdna2-validation-20261228/pair-test-1000) · [Phoenix V4.2 notes](docs/APEX42-PHOENIX.md) · [Latest CI and hardware packages](https://github.com/SSTGxf/BioCompute-RDNA/actions)
+
+Historical V3.1, V3, V2.2 and RDNA 4 notes remain in the version history and [changelog](CHANGELOG.md). V4.2 physical Radeon validation is pending; historical performance figures are not current release claims.
 
 ## Download and run
 
@@ -120,6 +133,11 @@ Apex Tech is versioned independently of BioCompute. v0.9.3.2 was used in plannin
 
 ## Validation
 
+### Current validation status
+
+Apex V4.2 is a hardware-test candidate. See the [Phoenix report](docs/APEX42-PHOENIX.md) for software Vulkan and offline compiler evidence, and the [RDNA 2 report](docs/RDNA2-VALIDATION-20261228.md) for physical V4.1 evidence. The following older CI and hardware results are retained for historical comparison.
+
+
 The [v0.9.4.1 CI run](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715147) for commit [17c6036](https://github.com/SSTGxf/BioCompute-RDNA/commit/17c6036cf57e7fcfdc0817392fe6b3a4fc6756d0) completed successfully:
 
 - **90 CTest cases: 88 passed, zero failed, two skipped** (unsupported requested subgroup sizes).
@@ -150,7 +168,7 @@ The collaborator's physical-card evidence is tracked separately from software Vu
 
 Both captured releases reportedly passed both precision modes. v0.9.4 FP16 achieved 1.504× its same-run control; FP32 retained the legacy control. The single-dispatch FP32 record remains 1,396.501 GFLOP/s at v0.9.2. These are distinct benchmark categories. The v0.9.3 single-dispatch results were 1,375.869 FP32 and approximately 1,162 native FP16 GFLOP/s.
 
-Temperature, power, sustained clocks, utilization, VRAM usage and overclock status were not captured. Full Sinclair training and matched T4 comparison remain unproven. No additional telemetry installation or endurance run without Seth's explicit authorization.
+Temperature, power, sustained clocks, utilization, VRAM usage and overclock status were not captured. These historical runs did not establish full Sinclair training or a matched T4 comparison; later V4.1 physical Sinclair results are listed above. No additional telemetry installation or endurance run without Seth's explicit authorization.
 
 [Full physical evidence packet, configurations and limitations](docs/RX5700XT-PHYSICAL-EVIDENCE-20261213.md).
 
@@ -173,7 +191,7 @@ Native FP16 benchmark multiplication rounds the product to binary16 before FP32 
 
 ## Sinclair native training
 
-The runtime accepts Sinclair's target architecture: 10 layers, 10 heads, width 640, context 128, vocabulary 8,000 (54,419,200 parameters). Full-scale execution remains an unverified hardware gate. Microbatch size is limited to 8 and at most 1,024 tokens; gradient accumulation supports larger effective batches. Existing YAML batch sizes outside the runtime limits must be adjusted.
+The runtime accepts Sinclair's target architecture: 10 layers, 10 heads, width 640, context 128, vocabulary 8,000 (54,419,200 parameters). Full-scale 54.4M execution has passed physical V4.1 testing; V4.2 physical validation and real-corpus model quality remain separate gates. Microbatch size is limited to 8 and at most 1,024 tokens; gradient accumulation supports larger effective batches. Existing YAML batch sizes outside the runtime limits must be adjusted.
 
 ```powershell
 python tools/biocompute_cli.py encode tokenizer.json train.txt train.u32
