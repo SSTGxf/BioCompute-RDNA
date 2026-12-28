@@ -12,6 +12,7 @@ from tkinter import ttk, filedialog, messagebox
 from dataclasses import asdict
 from endurance_report import connect,inventory,pick_sensors,finite_value
 from apex_profile_report import build as build_profile
+from dx11_panel import DX11Panel
 import platform
 import time
 from biocompute_cli import (Settings,VERSION,APEX,train_command,benchmark_command,
@@ -51,7 +52,7 @@ class App:
         ttk.Label(top,text=f"  {VERSION}  /  APEX TECH {APEX}  /  CONTROL CENTER V1",foreground=MUTED).pack(side="left",padx=14)
         self.status=tk.StringVar(value="Idle • RX 5700 XT / RX 9070 XT");ttk.Label(top,textvariable=self.status).pack(side="right")
         nb=ttk.Notebook(root);nb.pack(fill="both",expand=True,padx=18,pady=(0,12))
-        pages={name:ttk.Frame(nb,padding=15) for name in ("Overview","Hardware","Training","Apex Tech","Apex V3","Apex V3.1","Memory","Benchmark","Generate","Diagnostics","Settings")}
+        pages={name:ttk.Frame(nb,padding=15) for name in ("Overview","Hardware","Training","Apex Tech","Apex V3","Apex V3.1","Backends / DX11","Memory","Benchmark","Generate","Diagnostics","Settings")}
         for name,page in pages.items():nb.add(page,text=name)
         p=pages["Overview"];self.title(p,"Compute overview","Live values come from engine output; physical sensors require an external provider.")
         self.metrics={k:tk.StringVar(value="—") for k in ("device","parameters","step","loss","lr","tokens_per_second","validation_loss","allocated_bytes_including_staging","end_to_end_tokens_per_second","profile_sync_submissions","fused_steps","apex_v3_calls","v31_fp16_calls","vram_process_usage_peak_bytes","barriers_elided","matrix_auto")}
@@ -168,6 +169,7 @@ class App:
         ttk.Button(p,text="Choose build directory…",command=self.choose_build).pack(anchor="w",pady=5)
         ttk.Button(p,text="Save settings",command=self.save).pack(anchor="w",pady=5)
         ttk.Label(p,text="RX 9070 XT work is frozen. Physical sensors require an explicitly matched LibreHardwareMonitor provider. Driver heap budgets are available via Hardware inventory.",foreground=MUTED,wraplength=850).pack(anchor="w",pady=12)
+        self.dx11=DX11Panel(pages["Backends / DX11"],self)
         root.protocol("WM_DELETE_WINDOW",self.close);root.after(100,self.poll);root.after(2000,self.telemetry)
     def title(self,p,title,description):
         ttk.Label(p,text=title,style="Heading.TLabel").pack(anchor="w",pady=(0,5));ttk.Label(p,text=description,foreground=MUTED,wraplength=950).pack(anchor="w",pady=(0,13))
@@ -189,7 +191,8 @@ class App:
         return Settings(**vals,pooled=self.pool.get(),optimized=self.opt.get(),recompute=self.recompute.get(),autotune=self.autotune.get(),mixed=self.mixed.get(),fast_path=self.fast.get(),fused_qkv=self.qkv.get(),native_half=self.nativehalf.get(),profile_gpu=self.gpuprof.get(),rdna4=self.rdna4.get(),matrix=self.matrix.get(),matrix_wave=int(self.wave.get()),v22=self.v22.get(),async_checkpoint=self.async_ckpt.get(),deep_v22=self.deep22.get(),graph_replay=self.graph.get(),profile_kernels=self.kprof.get(),dynamic_scale=self.dynscale.get(),apex_v3=self.backend.get()=="V3"and not self.v31.get(),whole_step=self.wholestep.get(),apex_v31=self.v31.get(),f16_accumulate=self.f16acc.get(),matrix_auto=self.matrixauto.get(),kernel_profile=self.kprofile.get().strip(),cache_file=str(HOME/f"pipeline-{vals['device']}.bin") if self.cache.get() else "").validate()
     def save(self):
         try:
-            payload={"engine":asdict(self.cfg()),"paths":{**{k:v.get() for k,v in self.paths.items()},"sensor_id":self.sensor_id.get(),"sensor_name":self.sensor_name.get(),"cache_disabled":not self.cache.get(),"mode":self.mode.get(),"hotspot_limit_c":float(self.hotspot_limit.get() or 0)}}
+            self.dx11.save_prefs()
+            payload={"engine":asdict(self.cfg()),"paths":{**{k:v.get() for k,v in self.paths.items()},**{k:v for k,v in self.prefs.items() if k.startswith(("dx11_","trinity_"))},"sensor_id":self.sensor_id.get(),"sensor_name":self.sensor_name.get(),"cache_disabled":not self.cache.get(),"mode":self.mode.get(),"hotspot_limit_c":float(self.hotspot_limit.get() or 0)}}
             tmp=HOME/"settings.tmp";tmp.write_text(json.dumps(payload,indent=2),encoding="utf-8");tmp.replace(HOME/"settings.json");self.status.set("Settings saved")
         except Exception as exc:messagebox.showerror("Settings",str(exc))
     def choose_build(self):

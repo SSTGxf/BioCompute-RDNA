@@ -179,9 +179,13 @@ std::vector<KernelConfig> tuning_space(const std::string& level, const Capabilit
     };
     for (auto& k : builtin_kernels()) if (k.family) add(k);
     if (level == "quick") {
-        for (auto [bm, bn, tm, tn] : std::vector<std::array<uint32_t, 4>>{{64, 64, 4, 4}, {128, 64, 8, 4}, {64, 128, 4, 8}, {128, 128, 8, 8}, {32, 64, 2, 4}, {64, 32, 4, 2}})
-            for (uint32_t bk : {8u, 16u})
-                add(rb("", bm, bn, bk, tm, tn, true, true, true));
+        // Small, diverse set: the main tile/register-block shapes at three K depths, with and
+        // without vector loads, double-buffered and unrolled (invalid combinations drop out).
+        for (auto [bm, bn, tm, tn] : std::vector<std::array<uint32_t, 4>>{{64, 64, 4, 4}, {128, 64, 8, 4}, {64, 128, 4, 8}, {128, 128, 8, 8},
+                                                                          {32, 64, 2, 4}, {64, 32, 4, 2}, {32, 32, 2, 2}, {128, 32, 8, 2}})
+            for (uint32_t bk : {8u, 16u, 32u})
+                for (int vec = 0; vec < 2; ++vec)
+                    add(rb("", bm, bn, bk, tm, tn, vec, true, true));
     } else {
         const bool all = level == "exhaustive";
         const std::vector<uint32_t> tiles = {16, 32, 64, 128}, depths = {8, 16, 32}, blocks = {1, 2, 4, 8};

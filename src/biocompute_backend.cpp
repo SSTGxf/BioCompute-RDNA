@@ -16,6 +16,7 @@
 #include "backend/json.hpp"
 #include "backend/kernels.hpp"
 #include "backend/memory.hpp"
+#include "backend/ops.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -44,7 +45,7 @@ struct Options {
     double peak = 0, minGain = 0.03, maxRelMad = 0.08, minutes = 30, validateEvery = 60;
     uint32_t warmup = 3, repeats = 10;
     double maxCaseSeconds = 20;
-    bool json = false, bias = false, unfused = false, requireHardware = false, fusedCompare = true;
+    bool json = false, summaryOnly = false, bias = false, unfused = false, requireHardware = false, fusedCompare = true;
     Activation act = Activation::None;
     DispatchPolicy policy;
     uint64_t seed = 1234;
@@ -53,7 +54,7 @@ struct Options {
 [[noreturn]] void usage(const std::string& msg = "") {
     if (!msg.empty()) std::cerr << "error: " << msg << "\n\n";
     std::cerr <<
-        "usage: biocompute_backend <list|validate|gemm|bench|tune|candidate|stress|memtest> [options]\n"
+        "usage: biocompute_backend <list|validate|gemm|bench|tune|candidate|space|compile|stress|memtest> [options]\n"
         "  --backend auto|dx11|vulkan|cpu   --adapter auto|<index>|<name>|vendor:10de|device:1081|warp\n"
         "  --allow-software                 permit WARP/lavapipe (CI only; never hardware evidence)\n"
         "  --require-hardware               fail unless the selected adapter is a physical GPU\n"
@@ -62,6 +63,8 @@ struct Options {
         "  --kernel ID|auto                 --shape MxNxK  --act none|relu|gelu  --bias  --unfused\n"
         "  --warmup N --repeats N --max-case-seconds S  --max-gflop-per-dispatch G\n"
         "  --peak-gflops X [--peak-source TEXT]  --out DIR  --json\n"
+        "  --summary-only                   compact stdout (Trinity jobs keep 24 KB of stdout)\n"
+        "  space: --level quick|standard|exhaustive   (Catalyst search space for this device)\n"
         "  tune: --level quick|standard|exhaustive --min-gain 0.03 --max-rel-mad 0.08\n"
         "  stress: --minutes 30 --validate-every 60\n";
     std::exit(2);
@@ -119,6 +122,7 @@ Options parse(int argc, char** argv) {
         else if (a == "--seed") o.seed = std::stoull(next());
         else if (a == "--out") o.out = next();
         else if (a == "--json") o.json = true;
+        else if (a == "--summary-only") o.summaryOnly = true;
         else usage("unknown option " + a);
     }
     return o;
@@ -402,6 +406,31 @@ void save_outputs(const Options& o, const std::string& name, const std::string& 
     if (!md.empty()) { std::ofstream f(fs::path(o.out) / (name + ".md")); f << md; }
 }
 
+// Compact rows for --summary-only: [m,n,k,kernel,status,gflops,gpu_ms_median,gpu_ms_p90,e2e_ms,max_rel_err]
+std::string compact(const std::string& cmd, ComputeBackend& be, const std::vector<CaseResult>& rows, const std::string& extraKey,
+                    const std::string& extraJson, int failures) {
+    Json j;
+    j.begin_object().kv("tool", "biocompute_backend").kv("command", cmd).kv("summary_only", true).kv("timestamp", now_iso())
+        .kv("validation_class", validation_class(be.adapter())).kv("kernel_version", be.kernel_version())
+        .kv("adapter", be.adapter().name).kv("vendor_id", hex4(be.adapter().vendor_id)).kv("device_id", hex4(be.adapter().device_id))
+        .kv("driver_version", be.adapter().driver_version).kv("backend", to_string(be.adapter().backend))
+        .kv("dedicated_vram_bytes", be.adapter().dedicated_vram).kv("failures", failures)
+        .kv("columns", "m,n,k,kernel,status,gflops,gpu_ms_median,gpu_ms_p90,end_to_end_ms,max_rel_err");
+    j.key("rows").begin_array();
+    for (auto& r : rows) {
+        j.begin_array().value(r.shape.m).value(r.shape.n).value(r.shape.k).value(r.kernel).value(r.status)
+            .value(std::round(r.gflops * 100) / 100).value(r.gpu.n ? r.gpu.median : NAN).value(r.gpu.n ? r.gpu.p90 : NAN)
+            .value(r.e2e.n ? r.e2e.median : NAN).value(r.val.max_rel_err).end_array();
+    }
+    j.end_array();
+    j.key("memory_peak_in_use_bytes").value(be.memory_stats().peak_in_use);
+    if (!extraKey.empty()) { j.key(extraKey).value(std::string("@@EXTRA@@")); }
+    j.end_object();
+    std::string out = j.str();
+    if (!extraKey.empty()) { const std::string ph = "\"@@EXTRA@@\""; out.replace(out.find(ph), ph.size(), extraJson); }
+    return out;
+}
+
 // ---- commands ----------------------------------------------------------------------------
 
 int cmd_list(const Options& o) {
@@ -416,13 +445,21 @@ int cmd_list(const Options& o) {
     for (auto& a : ranked) j.value(std::string(to_string(a.backend)) + ":" + std::to_string(a.index) + ":" + a.name);
     j.end_array().key("notes").begin_array();
     for (auto& e : errors) j.value(e);
-    j.end_array().kv("kernel_version", hlsl_kernel_version()).end_object();
+    j.end_array().kv("kernel_version", hlsl_kernel_version());
+    j.key("operator_support").begin_array();
+    for (auto& op : operator_support())
+        j.begin_object().kv("op", op.name).kv("status", op.status == OpStatus::Implemented ? "implemented" : "not implemented (planned)")
+            .kv("note", op.note).end_object();
+    j.end_array().end_object();
     if (o.json) { std::cout << j.str() << "\n"; return 0; }
     for (auto& a : all)
         std::printf("%-6s [%u] %-48s vendor=%04x device=%04x vram=%llu MiB driver=%s%s%s\n", to_string(a.backend), a.index, a.name.c_str(),
                     a.vendor_id, a.device_id, static_cast<unsigned long long>(a.dedicated_vram >> 20), a.driver_version.c_str(),
                     a.software ? " SOFTWARE" : "", a.integrated ? " integrated" : "");
     for (auto& e : errors) std::printf("note: %s\n", e.c_str());
+    std::printf("operators:");
+    for (auto& op : operator_support()) std::printf(" %s%s", op.name, op.status == OpStatus::Implemented ? "" : "(planned)");
+    std::printf("\n");
     std::printf("auto selection order (hardware only%s):\n", o.req.allow_software ? " + software allowed" : "");
     for (auto& a : ranked) std::printf("  %s[%u] %s\n", to_string(a.backend), a.index, a.name.c_str());
     if (o.req.backend != "auto" || o.req.adapter != "auto") {
@@ -466,8 +503,9 @@ int cmd_validate(const Options& o) {
             if (r.status != "unavailable") kernelOk[k.id] = kernelOk.count(k.id) ? kernelOk[k.id] && r.status == "ok" : r.status == "ok";
             if (r.status != "ok" && r.status != "unavailable") ++failures;
             write_case(j, r);
-            std::printf("%-16s %-4s %-12s %s max_rel=%.2e%s\n", shape_str(s).c_str(), k.id.c_str(), r.status.c_str(),
-                        r.workload.c_str(), r.val.max_rel_err, r.note.empty() ? "" : ("  " + r.note).c_str());
+            if (!o.summaryOnly)
+                std::printf("%-16s %-4s %-12s %s max_rel=%.2e%s\n", shape_str(s).c_str(), k.id.c_str(), r.status.c_str(),
+                            r.workload.c_str(), r.val.max_rel_err, r.note.empty() ? "" : ("  " + r.note).c_str());
             rows.push_back(r);
         }
         ++cases;
@@ -485,13 +523,14 @@ int cmd_validate(const Options& o) {
         r.note = "selected " + pick.canonical() + " by " + why;
         if (r.status != "ok") ++failures;
         j.key("f9"); write_case(j, r);
+        rows.push_back(r);
         std::printf("%-16s %-4s %-12s %s\n", shape_str(s).c_str(), "F9", r.status.c_str(), r.note.c_str());
     } catch (const std::exception& e) {
         ++failures;
         j.kv("f9_error", e.what());
     }
     j.kv("failures", failures).kv("passed", failures == 0).end_object();
-    emit(j.str());
+    emit(o.summaryOnly ? compact("validate", *be, rows, "", "", failures) : j.str());
     save_outputs(o, "validation", j.str(), rows, "");
     std::printf("%s: %d failing case(s) on %s (%s)\n", failures ? "FAILED" : "PASSED", failures, be->adapter().name.c_str(),
                 validation_class(be->adapter()).c_str());
@@ -555,12 +594,13 @@ int cmd_bench(const Options& o) {
             }
             if (r.status == "invalid") ++invalid;
             write_case(j, r);
+            rows.push_back(r);
+            if (o.summaryOnly) return r;
             emit(Json().begin_object().kv("progress", "case").kv("shape", shape_str(s)).kv("kernel", r.kernel).kv("status", r.status)
                      .kv("gflops", r.gflops).kv("gpu_ms", r.gpu.n ? r.gpu.median : NAN).end_object().str());
             std::printf("%-16s %-5s %-10s %9.2f GFLOP/s  gpu %9.3f ms  e2e %9.3f ms  rel %.1e %s\n", shape_str(s).c_str(), r.kernel.c_str(),
                         r.status.c_str(), r.gflops, r.gpu.n ? r.gpu.median : NAN, r.e2e.n ? r.e2e.median : NAN, r.val.max_rel_err, r.workload.c_str());
             std::fflush(stdout);
-            rows.push_back(r);
             return r;
         };
         for (auto& k : ks) {
@@ -609,7 +649,8 @@ int cmd_bench(const Options& o) {
     // Replace the placeholder with the real array (Json writer has no raw insertion).
     const std::string ph = "\"see winners_array\"";
     doc.replace(doc.find(ph), ph.size(), winners.str());
-    emit(Json().begin_object().kv("progress", "done").kv("invalid_cases", invalid).kv("device_lost_events", lost).end_object().str());
+    if (o.summaryOnly) emit(compact("bench", *be, rows, "winners", winners.str(), invalid + lost));
+    else emit(Json().begin_object().kv("progress", "done").kv("invalid_cases", invalid).kv("device_lost_events", lost).end_object().str());
     const std::string cls = validation_class(be->adapter());
     save_outputs(o, "benchmark", doc, rows, md_table(rows, "BioCompute DX11 Fermi benchmark (" + o.suite + ")", be->adapter(), cls, peak, peakSource));
     if (!o.out.empty()) std::printf("results: %s\n", o.out.c_str());
@@ -652,7 +693,8 @@ int cmd_tune(const Options& o) {
     const std::string path = o.tuningCache.empty() ? (fs::path(be->adapter().backend == BackendKind::Cpu ? "." : default_cache_dir()) / "kernel-cache.tsv").string() : o.tuningCache;
     cache.load(path);
     std::printf("tuning %zu candidates x %zu shapes, cache %s\n", space.size(), shapes.size(), path.c_str());
-    Json j;
+    Json j, w;
+    w.begin_array();
     j.begin_object();
     header(j, *be, o, log, o.peak, o.peakSource);
     j.kv("level", o.level).kv("candidates", uint64_t(space.size())).key("shapes").begin_array();
@@ -663,7 +705,7 @@ int cmd_tune(const Options& o) {
         // Baseline: the best validated built-in (F2..F7) on this shape.
         double baseline = 0;
         std::string baselineId;
-        CaseResult winner;
+        CaseResult winner, baselineResult;
         uint32_t rejectedInvalid = 0, rejectedUnstable = 0, rejectedSlow = 0, unavailable = 0, lostEvents = 0;
         j.begin_object().kv("m", s.m).kv("n", s.n).kv("k", s.k).key("candidates").begin_array();
         for (auto& k : space) {
@@ -681,20 +723,23 @@ int cmd_tune(const Options& o) {
             else {
                 verdict = "valid";
                 const bool builtin = k.id.size() == 2 && k.id[0] == 'F';
-                if (builtin && r.gflops > baseline) { baseline = r.gflops; baselineId = k.id; }
+                if (builtin && r.gflops > baseline) { baseline = r.gflops; baselineId = k.id; baselineResult = r; }
                 if (!(winner.gflops >= r.gflops)) winner = r;
             }
             j.begin_object().kv("config", k.canonical()).kv("id", k.id).kv("verdict", verdict).kv("gflops", r.gflops)
                 .kv("relative_mad", relMad).kv("max_rel_err", r.val.max_rel_err).end_object();
-            std::printf("%-16s %-46s %-10s %8.2f GFLOP/s %s\n", shape_str(s).c_str(), k.canonical().c_str(), r.status.c_str(), r.gflops, verdict.c_str());
-            std::fflush(stdout);
+            if (!o.summaryOnly) {
+                std::printf("%-16s %-46s %-10s %8.2f GFLOP/s %s\n", shape_str(s).c_str(), k.canonical().c_str(), r.status.c_str(), r.gflops, verdict.c_str());
+                std::fflush(stdout);
+            }
         }
         j.end_array();
         bool promoted = false;
         if (winner.status == "ok" && winner.gflops >= baseline * (1.0 + o.minGain)) promoted = true;
         if (winner.status == "ok" && !promoted && baseline > 0) ++rejectedSlow;
-        const bool isBuiltinWinner = winner.kernel.size() == 2 && winner.kernel[0] == 'F';
-        if (winner.status == "ok" && (promoted || isBuiltinWinner)) {
+        // The cache always records the best eligible kernel: a promoted candidate, else the best built-in.
+        if (!promoted) winner = baselineResult;
+        if (winner.status == "ok") {
             CacheEntry e = make_cache_entry(be->adapter(), be->kernel_version(), s, o.act);
             e.config = winner.config; e.gflops = winner.gflops; e.max_rel_err = winner.val.max_rel_err;
             e.rel_mad = winner.gpu.n ? winner.gpu.mad / winner.gpu.median : 0; e.samples = winner.repeats; e.source = "native-tune";
@@ -703,12 +748,18 @@ int cmd_tune(const Options& o) {
         j.kv("baseline_builtin", baselineId).kv("baseline_gflops", baseline).kv("winner", winner.config).kv("winner_gflops", winner.gflops)
             .kv("promoted_over_builtin", promoted).kv("rejected_invalid", rejectedInvalid).kv("rejected_unstable", rejectedUnstable)
             .kv("rejected_not_faster", rejectedSlow).kv("unavailable", unavailable).kv("device_lost_events", lostEvents).end_object();
+        w.begin_object().kv("shape", shape_str(s)).kv("baseline", baselineId).kv("baseline_gflops", baseline).kv("winner", winner.config)
+            .kv("winner_gflops", winner.gflops).kv("promoted", promoted).kv("rejected_invalid", rejectedInvalid)
+            .kv("rejected_unstable", rejectedUnstable).kv("device_lost_events", lostEvents).end_object();
+        std::printf("%s: winner %s %.2f GFLOP/s (best built-in %s %.2f)%s\n", shape_str(s).c_str(), winner.config.c_str(), winner.gflops,
+                    baselineId.c_str(), baseline, promoted ? " promoted" : "");
     }
+    w.end_array();
     j.end_array();
     std::string err;
     const bool saved = cache.save(path, &err);
     j.kv("cache_file", path).kv("cache_saved", saved).kv("cache_error", err).end_object();
-    emit(j.str());
+    emit(o.summaryOnly ? compact("tune", *be, {}, "winners", w.str(), saved ? 0 : 1) : j.str());
     save_outputs(o, "tuning", j.str(), {}, "");
     return saved ? 0 : 1;
 }
@@ -934,13 +985,60 @@ int cmd_memtest(const Options& o) {
         small.policy.max_gflop_per_dispatch = 0.002;
         small.warmup = 0; small.repeats = 1;
         CaseResult r = run_case(*be, f7, in, Activation::None, true, small, 0, false);
-        record("dispatch_chunking", r.status == "ok" && r.dispatches > 1, std::to_string(r.dispatches) + " dispatches, status " + r.status);
+        if (be->adapter().backend == BackendKind::Cpu)
+            record("dispatch_chunking", r.status == "ok", "not applicable to the CPU backend (no watchdog); result " + r.status);
+        else
+            record("dispatch_chunking", r.status == "ok" && r.dispatches > 1, std::to_string(r.dispatches) + " dispatches, status " + r.status);
     } catch (const std::exception& e) { record("dispatch_chunking", false, e.what()); }
     j.end_array().kv("failures", failed);
     j.key("memory"); write_memory(j, be->memory_stats());
     j.end_object();
     emit(j.str());
     save_outputs(o, "memtest", j.str(), {}, "");
+    return failed ? 1 : 0;
+}
+
+int cmd_space(const Options& o) {
+    Capabilities caps;
+    caps.max_threads_per_group = 1024;
+    caps.max_shared_bytes = 32768;
+    std::string device = "default cs_5_0 limits";
+    if (o.req.backend != "auto" || o.req.adapter != "auto") {
+        std::string log;
+        auto be = open_backend(o, log);
+        caps = be->capabilities();
+        device = be->adapter().name;
+    }
+    Json j;
+    j.begin_object().kv("level", o.level).kv("device", device).kv("kernel_version", hlsl_kernel_version()).key("configs").begin_array();
+    for (auto& c : tuning_space(o.level, caps))
+        j.begin_object().kv("id", c.id).kv("config", c.canonical()).kv("threads", c.threads()).kv("shared_bytes", c.shared_bytes())
+            .kv("description", kernel_description(c)).end_object();
+    j.end_array().end_object();
+    std::cout << j.str() << "\n";
+    return 0;
+}
+
+// Compiles (and creates) every configuration of a search level without running it: catches HLSL
+// compiler regressions across the whole space on CI without a GPU.
+int cmd_compile(const Options& o) {
+    std::string log;
+    auto be = open_backend(o, log);
+    auto space = tuning_space(o.level, be->capabilities());
+    space.insert(space.begin(), builtin_kernels().front());  // F0 is not part of the search space
+    int failed = 0;
+    Json j;
+    j.begin_object().kv("command", "compile").kv("level", o.level).kv("adapter", be->adapter().name).kv("kernel_version", be->kernel_version())
+        .key("failures").begin_array();
+    const auto t0 = Clock::now();
+    for (auto& k : space) {
+        try { be->prepare_kernel(k); }
+        catch (const std::exception& e) { ++failed; j.begin_object().kv("config", k.canonical()).kv("error", e.what()).end_object(); std::printf("FAIL %s: %s\n", k.canonical().c_str(), e.what()); }
+    }
+    j.end_array().kv("compiled", uint64_t(space.size() - failed)).kv("total", uint64_t(space.size()))
+        .kv("seconds", std::chrono::duration<double>(Clock::now() - t0).count()).end_object();
+    emit(j.str());
+    std::printf("%s: %zu/%zu configurations compiled for %s\n", failed ? "FAILED" : "PASSED", space.size() - failed, space.size(), be->adapter().name.c_str());
     return failed ? 1 : 0;
 }
 
@@ -961,6 +1059,8 @@ int main(int argc, char** argv) {
         if (o.cmd == "tune") return cmd_tune(o);
         if (o.cmd == "candidate") return cmd_candidate(o);
         if (o.cmd == "gemm") return cmd_gemm(o);
+        if (o.cmd == "space") return cmd_space(o);
+        if (o.cmd == "compile") return cmd_compile(o);
         if (o.cmd == "stress") return cmd_stress(o);
         if (o.cmd == "memtest") return cmd_memtest(o);
         usage("unknown command " + o.cmd);

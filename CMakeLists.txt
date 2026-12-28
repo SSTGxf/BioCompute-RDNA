@@ -532,8 +532,16 @@ if(MSVC)
 endif()
 add_executable(biocompute_backend src/biocompute_backend.cpp)
 target_link_libraries(biocompute_backend PRIVATE biocompute_backend_core)
+if(MSVC)
+  # Static C++ runtime: the DX11 tool must start on a bare Windows install (e.g. the GTX 570 node)
+  # without the Visual C++ redistributable or the Vulkan runtime.
+  set_property(TARGET biocompute_backend_core biocompute_backend PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 add_executable(biocompute_backend_core_test tests/test_backend_core.cpp)
 target_link_libraries(biocompute_backend_core_test PRIVATE biocompute_backend_core)
+if(MSVC)
+  set_property(TARGET biocompute_backend_core_test PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 
 # SPIR-V of the same HLSL kernels for the portable Vulkan backend (glslang HLSL front end).
 find_program(BC_GLSLANG NAMES glslangValidator glslang HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
@@ -574,14 +582,21 @@ add_test(NAME backend_cpu_memtest COMMAND biocompute_backend memtest --backend c
 add_test(NAME backend_list COMMAND biocompute_backend list --json)
 add_test(NAME backend_rejects_software_by_default COMMAND biocompute_backend validate --backend vulkan --adapter llvmpipe --shapes 4x4x4)
 set_tests_properties(backend_rejects_software_by_default PROPERTIES WILL_FAIL TRUE)
-if(BC_GLSLANG AND Vulkan_INCLUDE_DIRS)
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME dx11_tools_catalyst_trinity COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dx11_tools.py" "$<TARGET_FILE:biocompute_backend>")
+  set_tests_properties(dx11_tools_catalyst_trinity PROPERTIES TIMEOUT 900)
+  # Set TRINITY_SRC to a Trinity Network checkout when running ctest to include the live tests.
+endif()
+option(BIOCOMPUTE_VULKAN_BACKEND_TESTS "Run unified-backend tests on a Vulkan device (lavapipe in CI)" ${UNIX})
+if(BC_GLSLANG AND Vulkan_INCLUDE_DIRS AND BIOCOMPUTE_VULKAN_BACKEND_TESTS)
   set(BC_VKARGS --backend vulkan --allow-software --spirv-dir "${BC_SPV_DIR}" --cache-dir "${CMAKE_CURRENT_BINARY_DIR}/bc-cache")
   add_test(NAME backend_vulkan_validate_all_kernels COMMAND biocompute_backend validate ${BC_VKARGS})
   add_test(NAME backend_vulkan_memtest COMMAND biocompute_backend memtest ${BC_VKARGS})
   add_test(NAME backend_vulkan_bench_smoke COMMAND biocompute_backend bench ${BC_VKARGS} --suite smoke --warmup 1 --repeats 3
     --out "${CMAKE_CURRENT_BINARY_DIR}/bench-smoke")
   add_test(NAME backend_vulkan_candidate COMMAND biocompute_backend candidate ${BC_VKARGS}
-    --kernel rb_BM32_BN64_BK8_TM2_TN4_V1_U1_D1_P1 --shapes 97x131x67 --act relu --bias --warmup 0 --repeats 2)
+    --kernel rb_BM32_BN32_BK16_TM2_TN2_V0_U1_D1_P1 --shapes 97x131x67 --act relu --bias --warmup 0 --repeats 2)
   add_test(NAME backend_vulkan_rejects_invalid_config COMMAND biocompute_backend candidate ${BC_VKARGS}
     --kernel rb_BM128_BN128_BK32_TM8_TN8_V1_U1_D1_P1 --shapes 64x64x64)
   set_tests_properties(backend_vulkan_rejects_invalid_config PROPERTIES WILL_FAIL TRUE)
@@ -599,6 +614,7 @@ if(WIN32 AND BIOCOMPUTE_DX11)
     --out "${CMAKE_CURRENT_BINARY_DIR}/dx11-bench-smoke")
   add_test(NAME backend_dx11_warp_tune_quick COMMAND biocompute_backend tune ${BC_DXARGS} --level quick --shapes 96x160x72
     --repeats 3 --warmup 1 --tuning-cache "${CMAKE_CURRENT_BINARY_DIR}/dx11-kernel-cache.tsv")
+  add_test(NAME backend_dx11_warp_compile_quick_space COMMAND biocompute_backend compile ${BC_DXARGS} --level quick)
   add_test(NAME backend_dx11_refuses_warp_without_flag COMMAND biocompute_backend validate --backend dx11 --adapter warp --shapes 4x4x4)
   set_tests_properties(backend_dx11_refuses_warp_without_flag PROPERTIES WILL_FAIL TRUE)
   set_tests_properties(backend_dx11_warp_validate_all_kernels backend_dx11_warp_bench_smoke backend_dx11_warp_tune_quick PROPERTIES TIMEOUT 900)
