@@ -7,7 +7,7 @@
 #include "phoenix_checkpoint.hpp"
 struct NumericError:std::runtime_error{using std::runtime_error::runtime_error;};
 struct Options {
-    U v4=0,accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; U v42=0,phoenixSelect=1,phoenixBudgetMs=0,scaleInit=128,scaleInterval=128,scaleMax=32768,checkpointKeep=0,checkpointChunkMiB=64;bool phoenixGraph=true,phoenixExperimental=false,phoenixMetrics=false,checkpointV3=false;std::string phoenixArch="auto",phoenixKernel,checkpointSnapshot="auto";
+    U v4=0,accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; U v42=0,phoenixSelect=1,phoenixBudgetMs=0,scaleInit=128,scaleInterval=128,scaleMax=32768,checkpointKeep=0,checkpointChunkMiB=64;bool checkpointCached=true,phoenixGraph=true,phoenixExperimental=false,phoenixMetrics=false,checkpointV3=false;std::string phoenixArch="auto",phoenixKernel,checkpointSnapshot="auto";
     bool pooled=true,optimized=true,recompute=false,autotune=false,mixed=false,fastPath=false,profileGpu=false,fusedQkv=false,nativeHalf=false,rdna4=false,matrix=false,v22=false,asyncCheckpoint=false,deepV22=false,graphReplay=false,profileKernels=false,dynamicScale=false,apexV3=false,wholeStep=false,apexV31=false,f16Acc=false,matrixAuto=false;std::string profile; U matrixWave=32; uint64_t budget=0; std::string initial,stop,cache;
 };
 struct Param {
@@ -199,7 +199,11 @@ struct Runtime {
     }
     std::vector<int> phoenixCandidates(int def)const{
         std::vector<int> all;for(U i=0;i<Engine::kV5Configs;++i){auto& sh=Engine::v5Shape(i);if(e.hasV5(i)&&(sh.fold>0)==options.f16Acc&&(!sh.experimental||options.phoenixSelect>=3))all.push_back(int(i));}
-        if(options.phoenixSelect>=2)return all;
+        if(options.phoenixSelect>=2){
+            auto it=std::find(all.begin(),all.end(),def);
+            if(it!=all.end())std::rotate(all.begin(),it,it+1);
+            return all;
+        }
         // Quick mode: the default plus the kernels with the best RGA 2.12 instruction density
         // and no spills on gfx1010/1030/1031 (docs/evidence/phoenix-rga-20261228.md).
         static const char* packedRank[]={"p5_64x64_t128_k32_f32","p5_64x64_t128_k16_f16","p5_128x64_t256_k16_f16","p5_64x64_t256_k16_f16","p5_64x32_t128_k16_f16"};
@@ -281,6 +285,9 @@ struct Runtime {
         if(chosen<0&&options.phoenixSelect>0){
             double best=INFINITY,defMs=INFINITY;int winner=-1;U tried=0,rejected=0;
             for(int cfg:phoenixCandidates(def)){
+                // Finish a candidate atomically and keep at least one validated choice.
+                double spent=std::chrono::duration<double>(std::chrono::steady_clock::now()-selectStart).count();
+                if(winner>=0 && phoenixSelectSeconds+spent>=phoenixBudget())break;
                 double ms=0;Vec got=measure(cfg,reps,ms);
                 ++tried;if(!check(cfg,got,rel)){++rejected;++phoenixRejected;std::cout<<"phoenix_rejected="<<name(cfg)<<" shape="<<m<<"x"<<n<<"x"<<k<<" flags="<<flags<<" rel_rms="<<rel<<" reason=numerical\n";continue;}
                 ++phoenixMeasured;if(cfg==def)defMs=ms;
@@ -473,7 +480,7 @@ struct Runtime {
         }
         if(phoenixHalfGraph&&options.mixed){
             if(!e.supportsControlBuffer()){std::cout<<"phoenix_graph=unavailable reason=control_binding\n";}
-            else{optControl=tensor(16);e.upload(optControl,Vec(16,0.f));hostCtl=tensor(4);e.upload(hostCtl,Vec(4,0.f));readback=e.hostBuffer(VkDeviceSize(R+16)*4);
+            else{optControl=tensor(16);e.upload(optControl,Vec(16,0.f));hostCtl=tensor(4);e.upload(hostCtl,Vec(4,0.f));readback=e.hostBuffer(VkDeviceSize(R+16)*4,true);
                 e.setControlBuffer(optControl);e.loadExtra(dir,199,"phoenix_step.spv");phoenixGraphActive=true;}
             std::cout<<"phoenix_graph="<<phoenixGraphActive<<"\n";
         }
@@ -581,8 +588,9 @@ struct Runtime {
     // losses and the control block into a persistent host-visible buffer.
     double phoenixStep(U serial,U step){
         if(!phoenixStateReady){Vec init(16,0.f);init[8]=lossScale;init[9]=float(scaleGood);init[13]=float(options.scaleInterval);init[14]=float(options.scaleMax);e.upload(optControl,init);phoenixStateReady=true;}
-        lr=scheduled(step);Vec hc{lr,options.decay,float(step),options.clip};e.uploadSmallAsync({{hostCtl,&hc}});
-        Vec stepCtl{float(serial),drop};e.uploadSmallAsync({{stepControl,&stepCtl}});
+        lr=scheduled(step);Vec hc{lr,options.decay,float(step),options.clip};
+        Vec stepCtl{float(serial),drop};
+        e.uploadSmallAsync({{hostCtl,&hc},{stepControl,&stepCtl}});
         auto body=[&]{e.copyAt(hostCtl,optControl,16,0);e.barrier();packedValid.clear();forwardBody(serial,true);backwardBody(serial,true);phoenixOptimizer();
             e.copyToHost(losses,readback,0);e.copyToHost(optControl,readback,VkDeviceSize(R)*4);};
         e.runGraph(graphKey(3),body);
@@ -605,13 +613,18 @@ struct Runtime {
     void pumpCheckpoint(bool wait){if(ckpt&&ckpt->busy()&&ckpt->pump(wait)&&!checkpointBase.empty())ckpt->retain(checkpointBase,options.checkpointKeep);}
     std::filesystem::path checkpointBase;
     void checkpointV3(const std::filesystem::path& path,U step,uint64_t dataKey,bool blocking){
-        if(!ckpt)ckpt.reset(new CheckpointStreamV3(e,VkDeviceSize(options.checkpointChunkMiB)<<20));
+        std::vector<CheckpointStreamV3::Source> sources;for(auto& p:params){sources.push_back({p.w,e.bufferBytes(p.w)});sources.push_back({p.state,e.bufferBytes(p.state)});}
+        if(!ckpt){
+            VkDeviceSize payload=0;
+            for(const auto& src:sources)payload+=src.bytes;
+            const auto chunk=std::min(payload,VkDeviceSize(options.checkpointChunkMiB)<<20);
+            ckpt.reset(new CheckpointStreamV3(e,chunk,options.checkpointCached));
+        }
         if(ckpt->busy()){ckpt->finish();if(!checkpointBase.empty())ckpt->retain(checkpointBase,options.checkpointKeep);}
         U db,lb;std::memcpy(&db,&drop,4);std::memcpy(&lb,&baseLR,4);
         std::array<U,12> header{0x32435442u,options.dynamicScale?2u:1u,B,T,D,A,L,V,db,lb,step,U(params.size())};
         std::string prefix(reinterpret_cast<const char*>(header.data()),header.size()*4);prefix.append(reinterpret_cast<const char*>(&dataKey),8);
         std::string suffix;if(options.dynamicScale){auto trailer=scaleTrailer();suffix.assign(reinterpret_cast<const char*>(trailer.data()),trailer.size()*4);}
-        std::vector<CheckpointStreamV3::Source> sources;for(auto& p:params){sources.push_back({p.w,e.bufferBytes(p.w)});sources.push_back({p.state,e.bufferBytes(p.state)});}
         bool device=false;
         if(options.checkpointSnapshot!="host"&&!blocking){device=ckpt->reserveDevice(sources,VkDeviceSize(256)<<20);
             if(!device&&options.checkpointSnapshot=="device")std::cout<<"checkpoint_v3_device_snapshot=unavailable using=host_stream\n";}
@@ -820,7 +833,7 @@ static Options readOptions(const char* path){
     Options o;std::ifstream f(path);req(bool(f),"Options open");std::string line;std::map<std::string,bool> seen;
     while(std::getline(f,line)){if(line.empty()||line[0]=='#')continue;auto at=line.find('=');req(at!=std::string::npos,"Options syntax");auto k=line.substr(0,at),v=line.substr(at+1);req(!seen[k],"Duplicate option");seen[k]=true;
         auto u=[&](U max){return parse(v.c_str(),max);};auto fl=[&](){size_t end=0;float x=std::stof(v,&end);req(end==v.size()&&std::isfinite(x),"Invalid option number");return x;};
-        if(k=="apex_v4")o.v4=u(3);else if(k=="apex_v42")o.v42=u(3);else if(k=="phoenix_arch")o.phoenixArch=v;else if(k=="phoenix_select")o.phoenixSelect=u(3);else if(k=="phoenix_select_budget_ms")o.phoenixBudgetMs=u(86400000);else if(k=="phoenix_kernel")o.phoenixKernel=v;else if(k=="phoenix_graph")o.phoenixGraph=u(1);else if(k=="phoenix_experimental")o.phoenixExperimental=u(1);else if(k=="phoenix_metrics")o.phoenixMetrics=u(1);else if(k=="checkpoint_v3")o.checkpointV3=u(1);else if(k=="checkpoint_keep")o.checkpointKeep=u(1000);else if(k=="checkpoint_chunk_mib")o.checkpointChunkMiB=u(1024);else if(k=="checkpoint_snapshot")o.checkpointSnapshot=v;else if(k=="loss_scale_init")o.scaleInit=u(1u<<24);else if(k=="loss_scale_max")o.scaleMax=u(1u<<24);else if(k=="loss_scale_interval")o.scaleInterval=u(128);else if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="fast_path")o.fastPath=u(1);else if(k=="profile_gpu")o.profileGpu=u(1);else if(k=="fused_qkv")o.fusedQkv=u(1);else if(k=="native_half")o.nativeHalf=u(1);else if(k=="rdna4")o.rdna4=u(1);else if(k=="matrix")o.matrix=u(1);else if(k=="matrix_wave")o.matrixWave=u(64);else if(k=="v22")o.v22=u(1);else if(k=="async_checkpoint")o.asyncCheckpoint=u(1);else if(k=="deep_v22")o.deepV22=u(1);else if(k=="graph_replay")o.graphReplay=u(1);else if(k=="profile_kernels")o.profileKernels=u(1);else if(k=="dynamic_scale")o.dynamicScale=u(1);else if(k=="apex_v3")o.apexV3=u(1);else if(k=="whole_step")o.wholeStep=u(1);else if(k=="apex_v31")o.apexV31=u(1);else if(k=="f16_accumulate")o.f16Acc=u(1);else if(k=="matrix_auto")o.matrixAuto=u(1);else if(k=="kernel_profile")o.profile=v;else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else if(k=="cache_file")o.cache=v;else throw std::runtime_error("Unknown option: "+k);
+        if(k=="apex_v4")o.v4=u(3);else if(k=="apex_v42")o.v42=u(3);else if(k=="phoenix_arch")o.phoenixArch=v;else if(k=="phoenix_select")o.phoenixSelect=u(3);else if(k=="phoenix_select_budget_ms")o.phoenixBudgetMs=u(86400000);else if(k=="phoenix_kernel")o.phoenixKernel=v;else if(k=="phoenix_graph")o.phoenixGraph=u(1);else if(k=="phoenix_experimental")o.phoenixExperimental=u(1);else if(k=="phoenix_metrics")o.phoenixMetrics=u(1);else if(k=="checkpoint_v3")o.checkpointV3=u(1);else if(k=="checkpoint_keep")o.checkpointKeep=u(1000);else if(k=="checkpoint_cached")o.checkpointCached=u(1);else if(k=="checkpoint_chunk_mib")o.checkpointChunkMiB=u(1024);else if(k=="checkpoint_snapshot")o.checkpointSnapshot=v;else if(k=="loss_scale_init")o.scaleInit=u(1u<<24);else if(k=="loss_scale_max")o.scaleMax=u(1u<<24);else if(k=="loss_scale_interval")o.scaleInterval=u(128);else if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="fast_path")o.fastPath=u(1);else if(k=="profile_gpu")o.profileGpu=u(1);else if(k=="fused_qkv")o.fusedQkv=u(1);else if(k=="native_half")o.nativeHalf=u(1);else if(k=="rdna4")o.rdna4=u(1);else if(k=="matrix")o.matrix=u(1);else if(k=="matrix_wave")o.matrixWave=u(64);else if(k=="v22")o.v22=u(1);else if(k=="async_checkpoint")o.asyncCheckpoint=u(1);else if(k=="deep_v22")o.deepV22=u(1);else if(k=="graph_replay")o.graphReplay=u(1);else if(k=="profile_kernels")o.profileKernels=u(1);else if(k=="dynamic_scale")o.dynamicScale=u(1);else if(k=="apex_v3")o.apexV3=u(1);else if(k=="whole_step")o.wholeStep=u(1);else if(k=="apex_v31")o.apexV31=u(1);else if(k=="f16_accumulate")o.f16Acc=u(1);else if(k=="matrix_auto")o.matrixAuto=u(1);else if(k=="kernel_profile")o.profile=v;else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else if(k=="cache_file")o.cache=v;else throw std::runtime_error("Unknown option: "+k);
     }
     // V4 owns the execution flags. 1: replay FP32, 2: half inputs, 3: packed partial sums.
     if(o.v4){
@@ -952,6 +965,7 @@ int main(int argc,char** argv){try{
         }
     }
     if(r.ckpt){auto& t=r.ckpt->timers;std::cout<<"checkpoint_v3_published_count="<<t.published<<" checkpoint_v3_chunks="<<t.chunks<<" checkpoint_v3_bytes="<<t.bytes<<" checkpoint_v3_device_snapshots="<<t.deviceSnapshots<<" checkpoint_v3_host_streams="<<t.hostStreams
+        <<" checkpoint_v31_copy_s="<<t.copy<<" checkpoint_v31_hash_s="<<t.hash<<" checkpoint_v31_validate_s="<<t.validate<<" checkpoint_v31_sync_s="<<t.sync
         <<" checkpoint_v3_snapshot_s="<<t.snapshot<<" checkpoint_v3_transfer_s="<<t.transfer<<" checkpoint_v3_serialize_s="<<t.serialize<<" checkpoint_v3_checksum_s="<<t.checksum<<" checkpoint_v3_blocking_s="<<t.blocking
         <<" checkpoint_v3_stale_partials_removed="<<t.removedPartials<<" checkpoint_v3_retention_removed="<<t.retentionDeleted<<"\n";}
     r.e.kernelReport();r.e.memoryReport();

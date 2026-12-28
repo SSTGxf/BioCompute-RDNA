@@ -1,7 +1,7 @@
-// Apex Tech V4.2 Checkpoint Engine V3: bounded, chunked, double-buffered checkpoint streaming.
+// Apex Tech V4.2.1 Checkpoint Engine V3.1: bounded, chunked, double-buffered checkpoint streaming.
 //
 // Replaces the V4.1 asynchronous snapshot (one host copy of every weight and moment, capped
-// at 1 GiB) with a stream that never holds more than two staging chunks in host memory.
+// at 1 GiB) with a stream that never holds more than two staging chunks plus one CPU copy.
 //
 // Consistency (no torn snapshots):
 //  * device mode: begin() records VRAM->VRAM copies of every tensor into dedicated snapshot
@@ -16,6 +16,7 @@
 // <path>.partial, is flushed and synced, then renamed; the sidecar is published the same way.
 #pragma once
 #include <cstdio>
+#include "phoenix_host.hpp"
 #include <future>
 #include <memory>
 #include <thread>
@@ -25,15 +26,15 @@
 #include <unistd.h>
 #endif
 
-struct CheckpointTimers{double transfer=0,serialize=0,checksum=0,blocking=0,snapshot=0;uint64_t chunks=0,bytes=0,deviceSnapshots=0,hostStreams=0,published=0,removedPartials=0,retentionDeleted=0;};
+struct CheckpointTimers{double copy=0,hash=0,validate=0,sync=0,transfer=0,serialize=0,checksum=0,blocking=0,snapshot=0;uint64_t chunks=0,bytes=0,deviceSnapshots=0,hostStreams=0,published=0,removedPartials=0,retentionDeleted=0;};
 
 class CheckpointStreamV3{
 public:
     struct Source{size_t id;VkDeviceSize bytes;};
     static uint64_t fnv(uint64_t h,const void* data,size_t n){auto p=static_cast<const unsigned char*>(data);for(size_t i=0;i<n;++i){h^=p[i];h*=1099511628211ull;}return h;}
 
-    explicit CheckpointStreamV3(Engine& engine,VkDeviceSize chunkBytes):e(engine),chunk(std::max<VkDeviceSize>(1<<20,chunkBytes/4*4)){}
-    ~CheckpointStreamV3(){try{if(active)abort();}catch(...){}}
+    explicit CheckpointStreamV3(Engine& engine,VkDeviceSize chunkBytes,bool cache=true):cached(cache),e(engine),chunk(std::max<VkDeviceSize>(1<<20,chunkBytes/4*4)){}
+    ~CheckpointStreamV3(){try{if(active||file)abort();}catch(...){}}
     bool busy()const{return active;}
     bool deviceMode()const{return useDevice;}
     CheckpointTimers timers;
@@ -63,7 +64,8 @@ public:
         if(std::filesystem::exists(temp)){ // Interrupted earlier write: never a valid checkpoint (publication is atomic).
             std::error_code ec;std::filesystem::remove(temp,ec);req(!ec,"Stale partial checkpoint could not be removed");
             ++timers.removedPartials;std::cout<<"checkpoint_v3_stale_partial_removed="<<temp.string()<<"\n";}
-        if(!staging[0]){staging[0]=e.hostBuffer(chunk);staging[1]=e.hostBuffer(chunk);}
+        if(cached&&!host){try{host.reset(new char[size_t(chunk)]);}catch(const std::bad_alloc&){cached=false;}}
+        if(!staging[0]){staging[0]=e.hostBuffer(chunk,cached);staging[1]=e.hostBuffer(chunk,cached);}
         tail=std::move(suffix);useDevice=device&&!snap.empty();
         // Logical payload = concatenation of sources; plan the reads as (buffer, offset, bytes).
         plan.clear();total=0;
@@ -86,7 +88,7 @@ public:
         writeChunk(prefix.data(),prefix.size(),false);
         next=0;handed=0;slots[0]=slots[1]=Slot{};active=true;
         timers.blocking+=std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();
-        std::cout<<"checkpoint_v3_begin="<<path.string()<<" mode="<<(useDevice?"device_snapshot":"host_stream")<<" payload_bytes="<<total<<" chunk_bytes="<<chunk<<"\n";
+        std::cout<<"checkpoint_v3_begin="<<path.string()<<" mode="<<(useDevice?"device_snapshot":"host_stream")<<" payload_bytes="<<total<<" staging_cached="<<e.hostCached(staging[0])<<" cached="<<cached<<" chunk_bytes="<<chunk<<"\n";
     }
 
     // Advances the stream. Non-blocking unless `wait`; returns true when published.
@@ -104,11 +106,25 @@ public:
                 timers.transfer+=std::chrono::duration<double>(std::chrono::steady_clock::now()-tt).count();
                 if(done){slots[s].state=Slot::Ready;progress=true;}
             }
+            if(writer.valid() && copied.exchange(false)){
+                slots[writerSlot].state=Slot::Free;
+                writerSlot=2;
+                progress=true;
+            }
             if(writer.valid()&&(wait||writer.wait_for(std::chrono::seconds(0))==std::future_status::ready)){finishWriter();progress=true;}
             if(!writer.valid())for(U s=0;s<2;++s)if(slots[s].state==Slot::Ready&&slots[s].chunk==handed){
                 slots[s].state=Slot::Writing;writerSlot=s;++handed;progress=true;
                 const char* data=static_cast<const char*>(e.mapped(staging[s]));size_t n=size_t(slots[s].bytes);
-                writer=std::async(std::launch::async,[this,data,n]{writeChunk(data,n,true);});break;
+                copied=false;
+                writer=ioLane.run([this,data,n]{
+                    if(cached){
+                        auto start=std::chrono::steady_clock::now();
+                        std::memcpy(host.get(),data,n);
+                        copied=true; // GPU may refill this slot while CPU consumers run.
+                        timers.copy+=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+                    }
+                    writeChunk(cached?host.get():data,n,true);
+                });break;
             }
             for(U s=0;s<2;++s)if(slots[s].state==Slot::Free&&next<plan.size()){
                 auto& r=plan[next];e.transferBegin(s);VkDeviceSize dst=0;for(auto& g:r.regions){e.transferCopy(s,g.id,g.offset,staging[s],dst,g.bytes);dst+=g.bytes;}e.transferSubmit(s);
@@ -141,36 +157,49 @@ private:
     struct Slot{enum State{Free,Gpu,Ready,Writing} state=Free;size_t chunk=0;VkDeviceSize bytes=0;};
     struct Region{size_t id;VkDeviceSize offset,bytes;};
     struct Read{std::vector<Region> regions;VkDeviceSize bytes=0;};
+    bool cached;
+    std::unique_ptr<char[]> host;
+    std::atomic<bool> copied{false};
     Engine& e;VkDeviceSize chunk;std::vector<size_t> snap;size_t staging[2]{0,0};
     std::vector<Read> plan;VkDeviceSize total=0;size_t next=0,handed=0;Slot slots[2];U writerSlot=0;
     std::future<void> writer;std::FILE* file=nullptr;uint64_t digest=0;bool finite=true,active=false,useDevice=false;uint64_t written=0;
     std::filesystem::path path,temp;std::string tail;
+    phoenix_host::Lane checkLane,ioLane;
     // Packs consecutive tensor ranges into chunk-sized reads (small tensors share one transfer).
     void addPlan(size_t id,VkDeviceSize offset,VkDeviceSize bytes){
         total+=bytes;VkDeviceSize o=0;
         while(o<bytes){if(plan.empty()||plan.back().bytes==chunk)plan.push_back(Read{});auto& r=plan.back();
             VkDeviceSize n=std::min(chunk-r.bytes,bytes-o);r.regions.push_back({id,offset+o,n});r.bytes+=n;o+=n;}
     }
-    void finishWriter(){auto w=std::move(writer);slots[writerSlot].state=Slot::Free;w.get();}
+    void finishWriter(){auto w=std::move(writer);if(writerSlot<2)slots[writerSlot].state=Slot::Free;w.get();}
     // Runs on the writer thread for payload chunks (strictly in order) and on the caller thread
     // for the header and trailer. The finite check covers payload floats only.
     // Payload chunks: the sequential FNV digest and finite check run on a helper thread while
     // this thread writes the same bytes, and both finish before the chunk's slot is released.
     void writeChunk(const char* data,size_t n,bool payload){
-        auto check=[this,data,n,payload]{auto c0=std::chrono::steady_clock::now();digest=fnv(digest,data,n);
-            if(payload)for(size_t i=0;i+4<=n;i+=4){float v;std::memcpy(&v,data+i,4);if(!std::isfinite(v)){finite=false;break;}}
-            return std::chrono::duration<double>(std::chrono::steady_clock::now()-c0).count();};
-        std::future<double> sum;if(payload&&n>=(1u<<20))sum=std::async(std::launch::async,check);
-        double checksumSeconds=sum.valid()?0:check();
+        using Clock=std::chrono::steady_clock;
+        auto check=[this,data,n,payload]{
+            auto start=Clock::now();
+            digest=fnv(digest,data,n);
+            auto hashed=Clock::now();
+            if(payload && !phoenix_host::allFinite(data,n))finite=false;
+            auto end=Clock::now();
+            timers.hash+=std::chrono::duration<double>(hashed-start).count();
+            timers.validate+=std::chrono::duration<double>(end-hashed).count();
+            timers.checksum+=std::chrono::duration<double>(end-start).count();
+        };
+        std::future<void> sum;
+        if(payload)sum=checkLane.run(check);
+        else check();
         auto c1=std::chrono::steady_clock::now();
         size_t put=std::fwrite(data,1,n,file);
         timers.serialize+=std::chrono::duration<double>(std::chrono::steady_clock::now()-c1).count();
-        if(sum.valid())checksumSeconds=sum.get();
-        timers.checksum+=checksumSeconds;
+        if(sum.valid())sum.get();
         req(put==n,"Checkpoint write");written+=n;timers.bytes+=n;
     }
     void publish(){
         if(!tail.empty())writeChunk(tail.data(),tail.size(),false);
+        auto syncStart=std::chrono::steady_clock::now();
         bool ok=std::fflush(file)==0;
 #ifdef _WIN32
         ok=ok&&_commit(_fileno(file))==0;
@@ -184,6 +213,7 @@ private:
         auto side=path;side+=".fnv1a64";auto sideTemp=side;sideTemp+=".partial";
         {std::ofstream o(sideTemp,std::ios::trunc);o<<std::hex<<digest<<"\n";o.close();req(bool(o),"Checkpoint checksum write failed");}
         std::error_code ec;std::filesystem::remove(side,ec);std::filesystem::rename(sideTemp,side);
+        timers.sync+=std::chrono::duration<double>(std::chrono::steady_clock::now()-syncStart).count();
         ++timers.published;
         std::cout<<"checkpoint_v3_published="<<path.string()<<" bytes="<<written<<"\n";
     }
