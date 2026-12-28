@@ -427,8 +427,11 @@ public:
         dispatch(171+config,{a,b,c,bias},{m,n,k,flags},(n+shape.bn-1)/shape.bn,(m+shape.bm-1)/shape.bm);
     }
     // Persistent host-visible buffer for in-graph readback: the graph copies results here and
-    // the host reads the mapping after the replay fence, with no extra submission.
-    size_t hostBuffer(VkDeviceSize bytes){return alloc(bytes,true);}
+    // the host reads the mapping after the replay fence, with no extra submission. Prefers a
+    // host-cached type: on large-ReBAR devices the first host-visible match can be the BAR
+    // window, where uncached CPU reads run an order of magnitude below system RAM.
+    size_t hostBuffer(VkDeviceSize bytes){return alloc(bytes,true,true);}
+    bool bufferHostCached(size_t id)const{auto& b=bufs.at(id);return b.memoryType<mem.memoryTypeCount&&(mem.memoryTypes[b.memoryType].propertyFlags&VK_MEMORY_PROPERTY_HOST_CACHED_BIT)!=0;}
     const void* mapped(size_t id)const{req(bufs.at(id).map!=nullptr,"Buffer not host mapped");return bufs.at(id).map;}
     void copyToHost(size_t src,size_t dst,VkDeviceSize dstOffset){
         auto& a=bufs.at(src);req(src!=dst&&bufs.at(dst).map&&dstOffset<=bufs.at(dst).size&&a.size<=bufs.at(dst).size-dstOffset,"Host readback range");

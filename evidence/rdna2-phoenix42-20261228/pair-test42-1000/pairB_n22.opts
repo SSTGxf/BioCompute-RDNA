@@ -1,0 +1,6 @@
+apex_v42=3
+warmup=10
+schedule=1000
+min_lr=0.00003
+interval=500
+accumulation=1
