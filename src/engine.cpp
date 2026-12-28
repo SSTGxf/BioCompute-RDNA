@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "phoenix_arch.hpp"
 using U=uint32_t;
 using Vec=std::vector<float>;
 static void ck(VkResult r,const char* s){
@@ -40,6 +41,7 @@ class Engine{
     VkDescriptorPool dp{};std::array<VkPipeline,256> pipes{};std::vector<Buf> bufs;
     VkPipelineCache pipelineCache{};std::map<std::array<size_t,4>,VkDescriptorSet> descriptors;bool reuseDescriptors=false,persistentDescriptors=false;uint64_t descriptorHits=0,descriptorAllocations=0;U descriptorCapacity=256;bool graphDescriptors=false;std::map<uint64_t,VkCommandBuffer> graphs;uint64_t graphRecords=0,graphReplays=0;bool matrixEnabled=false;U matrixFormat=0,matrixDepth=16;bool useArena=false;std::vector<ArenaBlock> arenas;std::array<AsyncSlot,2> asyncSlots{};U asyncIndex{};
     uint64_t syncSubmissions=0,gpuSamples=0,smallUploads=0; double syncWallMs=0,gpuWallMs=0;bool profileGpu=false,profileKernels=false;std::vector<U> kernelTrace;std::map<U,std::pair<uint64_t,double>> kernelTotals;
+    phoenix::Profile phoenixProfile{},phoenixDetected{};phoenix::Caps phoenixCaps{};std::string phoenixRequest="auto",phoenixNote,driverName,driverInfo;U driverId=0;std::string pciLocation;
     VkPhysicalDevice physical{};bool memoryBudget=false;size_t controlBuffer=SIZE_MAX;U layoutBindings=4;bool subgroupControl=false,enableVariantSubgroups=false;U subgroupMin=0,subgroupMax=0;U bits{};bool nativeHalf{};size_t stage{};VkDeviceSize allocated{},allocationLimit=std::numeric_limits<VkDeviceSize>::max();std::filesystem::path cachePath;
 public:
     Engine()=default;Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
@@ -53,6 +55,7 @@ public:
         if(query)vkDestroyQueryPool(dev,query,nullptr);if(kernelQuery)vkDestroyQueryPool(dev,kernelQuery,nullptr);
         if(fence)vkDestroyFence(dev,fence,nullptr);
         for(auto& slot:asyncSlots)if(slot.fence)vkDestroyFence(dev,slot.fence,nullptr);
+        for(auto& t:transfers)if(t.fence)vkDestroyFence(dev,t.fence,nullptr);
         for(auto& t:bufs){if(t.map)vkUnmapMemory(dev,t.m);if(t.b)vkDestroyBuffer(dev,t.b,nullptr);if(t.m&&!t.pooled)vkFreeMemory(dev,t.m,nullptr);}
         for(auto& block:arenas)if(block.memory)vkFreeMemory(dev,block.memory,nullptr);
         vkDestroyDevice(dev,nullptr);}if(instance)vkDestroyInstance(instance,nullptr);}
@@ -123,6 +126,20 @@ public:
             prop.vendorID==0x1002&&name.find("5700 XT")!=std::string::npos?"rdna1_rx5700xt":"generic";
         std::cout<<"gpu_profile="<<family<<" device_uuid="<<hex(ids.deviceUUID)<<" driver_uuid="<<hex(ids.driverUUID)
                  <<" negotiated_api="<<api<<" queue_family="<<q<<" max_storage_bytes="<<l.maxStorageBufferRange<<"\n";
+        // Apex V4.2 Phoenix dispatcher: identity -> profile, capabilities -> gates.
+        if(api>=VK_API_VERSION_1_2){VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};p2.pNext=&drv;vkGetPhysicalDeviceProperties2(phys,&p2);driverId=U(drv.driverID);driverName=drv.driverName;driverInfo=drv.driverInfo;}
+        bool pciExt=std::any_of(ex.begin(),ex.end(),[](const auto& x){return std::strcmp(x.extensionName,VK_EXT_PCI_BUS_INFO_EXTENSION_NAME)==0;});
+        if(pciExt){VkPhysicalDevicePCIBusInfoPropertiesEXT pci{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PCI_BUS_INFO_PROPERTIES_EXT};VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};p2.pNext=&pci;vkGetPhysicalDeviceProperties2(phys,&p2);std::ostringstream o;o<<std::hex<<std::setfill('0')<<std::setw(4)<<pci.pciDomain<<':'<<std::setw(2)<<pci.pciBus<<':'<<std::setw(2)<<pci.pciDevice<<'.'<<pci.pciFunction;pciLocation=o.str();}
+        phoenixCaps.fp16=nativeHalf;phoenixCaps.memoryBudget=memoryBudget;phoenixCaps.subgroupControl=(hasSG||api>=VK_API_VERSION_1_3)&&sgFeat.subgroupSizeControl;phoenixCaps.subgroupMin=sgProp.minSubgroupSize;phoenixCaps.subgroupMax=sgProp.maxSubgroupSize;
+        phoenixCaps.sharedBytes=l.maxComputeSharedMemorySize;phoenixCaps.maxInvocations=l.maxComputeWorkGroupInvocations;phoenixCaps.controlBinding=l.maxPerStageDescriptorStorageBuffers>=5&&l.maxDescriptorSetStorageBuffers>=5;phoenixCaps.pciBusInfo=pciExt;
+        for(U i=0;i<mem.memoryHeapCount;++i)if(mem.memoryHeaps[i].flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)phoenixCaps.localHeap+=mem.memoryHeaps[i].size;
+        {std::string unused;phoenixDetected=phoenix::detect(prop.vendorID,prop.deviceID,name,"auto",unused);phoenixProfile=phoenix::detect(prop.vendorID,prop.deviceID,name,phoenixRequest,phoenixNote);}
+        req(phoenixNote!="unknown_override","Unknown phoenix_arch override (auto, generic, n10, n21, n22, rdna2, rdna3, rdna4)");
+        std::cout<<"phoenix_arch_requested="<<phoenixRequest<<" phoenix_arch_detected="<<phoenixDetected.key<<" phoenix_arch_active="<<phoenixProfile.key
+                 <<" phoenix_detection="<<phoenixProfile.detection<<" phoenix_gfx="<<phoenixProfile.gfx<<" phoenix_family=\""<<phoenixProfile.family<<"\""
+                 <<" phoenix_tile_goal="<<phoenixProfile.tileGoal<<" phoenix_nominal_fp32_tflops="<<phoenixProfile.fp32Tflops<<" phoenix_nominal_fp16_tflops="<<phoenixProfile.fp16Tflops
+                 <<" driver_id="<<driverId<<" driver_name=\""<<driverName<<"\" driver_info=\""<<driverInfo<<"\" pci_location="<<(pciLocation.empty()?"unavailable":pciLocation)
+                 <<(phoenixNote.empty()?"":" phoenix_note="+phoenixNote)<<"\n";
 #ifdef VK_KHR_cooperative_matrix
         VkPhysicalDeviceCooperativeMatrixFeaturesKHR matrixFeature{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
         VkPhysicalDevice16BitStorageFeatures storage16{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
@@ -384,6 +401,80 @@ public:
         req(words(a)*2>=uint64_t(m)*k&&words(b)*2>=uint64_t(n)*k&&words(c)>=uint64_t(m)*n&&(!(flags&4)||words(bias)>=n),"V3.1 FP16 GEMM buffers");
         dispatch(162+config,{a,b,c,bias},{m,n,k,flags},(n+shape.bn-1)/shape.bn,(m+shape.bm-1)/shape.bm);
     }
+    // Apex Tech V4.2 Phoenix GEMM V5 (pipelines 171-198), same interface as V3.1 FP16.
+    // Table generated by tools/phoenix_kernels.py; fold==0 means FP32 accumulation.
+    struct V5Shape{U bm,bn,bk,fold,threads;bool experimental;const char* name;};
+    static constexpr V5Shape kV5Table[]={
+#include "phoenix_v5_table.inc"
+    };
+    static constexpr U kV5Configs=U(sizeof(kV5Table)/sizeof(kV5Table[0]));
+    static_assert(kV5Configs<=28,"V5 slots 171-198");
+    static const V5Shape& v5Shape(U config){req(config<kV5Configs,"Invalid Phoenix V5 configuration");return kV5Table[config];}
+    static int v5Find(const std::string& spvName){for(U i=0;i<kV5Configs;++i)if(spvName==kV5Table[i].name)return int(i);return -1;}
+    bool v5Launchable(U config)const{auto& s=kV5Table[config];auto& l=prop.limits;U lds=s.bk*(s.bm+s.bn)/4*8;
+        return nativeHalf&&s.threads<=l.maxComputeWorkGroupInvocations&&l.maxComputeWorkGroupSize[0]>=16&&l.maxComputeWorkGroupSize[1]>=16&&lds<=l.maxComputeSharedMemorySize;}
+    U loadV5Half(const std::filesystem::path& dir,bool experimental){
+        U loaded=0;for(U c=0;c<kV5Configs;++c){if(kV5Table[c].experimental&&!experimental)continue;if(!v5Launchable(c))continue;
+            if(!std::filesystem::exists(dir/kV5Table[c].name)){std::cout<<"phoenix_v5_missing="<<kV5Table[c].name<<"\n";continue;}
+            loadExtra(dir,171+c,kV5Table[c].name);++loaded;}
+        return loaded;
+    }
+    bool hasV5(U config)const{return config<kV5Configs&&pipes[171+config];}
+    void v5HalfGemm(size_t a,size_t b,size_t c,size_t bias,U m,U n,U k,U flags,U config){
+        auto& shape=v5Shape(config);auto words=[&](size_t i){return bufs.at(i).size/4;};
+        req(hasV5(config)&&m&&n&&k&&flags<=7&&v3Aligned(m,n,k,flags),"Phoenix V5 GEMM shape or alignment");
+        req(words(a)*2>=uint64_t(m)*k&&words(b)*2>=uint64_t(n)*k&&words(c)>=uint64_t(m)*n&&(!(flags&4)||words(bias)>=n),"Phoenix V5 GEMM buffers");
+        dispatch(171+config,{a,b,c,bias},{m,n,k,flags},(n+shape.bn-1)/shape.bn,(m+shape.bm-1)/shape.bm);
+    }
+    // Persistent host-visible buffer for in-graph readback: the graph copies results here and
+    // the host reads the mapping after the replay fence, with no extra submission.
+    size_t hostBuffer(VkDeviceSize bytes){return alloc(bytes,true);}
+    const void* mapped(size_t id)const{req(bufs.at(id).map!=nullptr,"Buffer not host mapped");return bufs.at(id).map;}
+    void copyToHost(size_t src,size_t dst,VkDeviceSize dstOffset){
+        auto& a=bufs.at(src);req(src!=dst&&bufs.at(dst).map&&dstOffset<=bufs.at(dst).size&&a.size<=bufs.at(dst).size-dstOffset,"Host readback range");
+        barrier();VkBufferCopy region{0,dstOffset,a.size};vkCmdCopyBuffer(cmd,a.b,bufs[dst].b,1,&region);
+        barrier(VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT);
+    }
+    void copyRange(size_t src,VkDeviceSize srcOffset,size_t dst,VkDeviceSize dstOffset,VkDeviceSize bytes){
+        req(src!=dst&&srcOffset<=bufs.at(src).size&&bytes<=bufs.at(src).size-srcOffset&&dstOffset<=bufs.at(dst).size&&bytes<=bufs.at(dst).size-dstOffset,"Copy range");
+        VkBufferCopy region{srcOffset,dstOffset,bytes};vkCmdCopyBuffer(cmd,bufs[src].b,bufs[dst].b,1,&region);
+    }
+    VkDeviceSize bufferBytes(size_t id)const{return bufs.at(id).size;}
+    // Discards recorded graphs (precision fallback or kernel change). Descriptor sets stay pinned.
+    void clearGraphs(){if(graphs.empty())return;vkDeviceWaitIdle(dev);for(auto& g:graphs)vkFreeCommandBuffers(dev,pool,1,&g.second);graphs.clear();std::cout<<"graph_invalidated=1\n";}
+    // Non-blocking transfer slots used by Checkpoint Engine V3: record copies, submit with a
+    // fence, poll later. One host thread owns the queue; slots never touch the main command buffer.
+    struct TransferSlot{VkCommandBuffer cmd{};VkFence fence{};bool pending=false;};
+    std::array<TransferSlot,2> transfers{};
+    void transferBegin(U slot){auto& t=transfers.at(slot);req(!t.pending,"Transfer slot busy");
+        if(!t.cmd){VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};ca.commandPool=pool;ca.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ca.commandBufferCount=1;ck(vkAllocateCommandBuffers(dev,&ca,&t.cmd),"transfer command");VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};ck(vkCreateFence(dev,&fi,nullptr,&t.fence),"transfer fence");}
+        ck(vkResetCommandBuffer(t.cmd,0),"transfer reset");VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;ck(vkBeginCommandBuffer(t.cmd,&bi),"transfer begin");
+        VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;b.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;vkCmdPipelineBarrier(t.cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&b,0,nullptr,0,nullptr);}
+    void transferCopy(U slot,size_t src,VkDeviceSize srcOffset,size_t dst,VkDeviceSize dstOffset,VkDeviceSize bytes){
+        auto& t=transfers.at(slot);req(src!=dst&&srcOffset<=bufs.at(src).size&&bytes<=bufs.at(src).size-srcOffset&&dstOffset<=bufs.at(dst).size&&bytes<=bufs.at(dst).size-dstOffset,"Transfer range");
+        VkBufferCopy region{srcOffset,dstOffset,bytes};vkCmdCopyBuffer(t.cmd,bufs[src].b,bufs[dst].b,1,&region);}
+    void transferSubmit(U slot){auto& t=transfers.at(slot);
+        VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;b.dstAccessMask=VK_ACCESS_HOST_READ_BIT|VK_ACCESS_MEMORY_READ_BIT;vkCmdPipelineBarrier(t.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,1,&b,0,nullptr,0,nullptr);
+        ck(vkEndCommandBuffer(t.cmd),"transfer end");ck(vkResetFences(dev,1,&t.fence),"transfer fence reset");VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};si.commandBufferCount=1;si.pCommandBuffers=&t.cmd;ck(vkQueueSubmit(queue,1,&si,t.fence),"transfer submit");t.pending=true;}
+    bool transferDone(U slot,bool wait){auto& t=transfers.at(slot);if(!t.pending)return true;
+        if(wait){ck(vkWaitForFences(dev,1,&t.fence,VK_TRUE,UINT64_MAX),"transfer wait");}
+        else{auto r=vkGetFenceStatus(dev,t.fence);if(r==VK_NOT_READY)return false;ck(r,"transfer status");}
+        t.pending=false;return true;}
+    bool transferPending(U slot)const{return transfers.at(slot).pending;}
+    // Allocation that reports failure instead of throwing (checkpoint snapshot buffers are optional).
+    size_t tryFloats(size_t n){try{return floats(n);}catch(const std::exception& ex){std::cout<<"optional_allocation_failed bytes="<<n*4<<" reason=\""<<ex.what()<<"\"\n";return SIZE_MAX;}}
+    // Driver-reported budget and usage of device-local heaps (VK_EXT_memory_budget), -1 if unavailable.
+    std::array<int64_t,2> deviceLocalBudget()const{
+        if(!memoryBudget||!physical)return {-1,-1};
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        VkPhysicalDeviceMemoryProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};props.pNext=&budget;
+        vkGetPhysicalDeviceMemoryProperties2(physical,&props);int64_t b=0,u=0;
+        for(U i=0;i<props.memoryProperties.memoryHeapCount;++i)if(props.memoryProperties.memoryHeaps[i].flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT){b+=int64_t(budget.heapBudget[i]);u+=int64_t(budget.heapUsage[i]);}
+        return {b,u};
+    }
+    VkDeviceSize allocatedBytes()const{return allocated;}
+    VkDeviceSize allocationLimitBytes()const{return allocationLimit;}
+    std::array<uint64_t,3> arenaStats()const{uint64_t size=0,used=0;for(auto& a:arenas){size+=a.size;used+=a.used;}return {uint64_t(arenas.size()),size,used};}
     void v2Gemm(size_t a,size_t b,size_t c,size_t bias,U m,U n,U k,U flags,bool optimized=true){
         auto sz=[&](size_t i){return bufs.at(i).size/4;};
         req(m&&n&&k&&flags<=7&&sz(a)>=uint64_t(m)*k&&sz(b)>=uint64_t(n)*k&&sz(c)>=uint64_t(m)*n&&(!(flags&4)||sz(bias)>=n),"V2 GEMM shape");
@@ -694,6 +785,12 @@ public:
     }
     void zero(size_t id){vkCmdFillBuffer(cmd,bufs.at(id).b,0,VK_WHOLE_SIZE,0);}
     bool hasNativeHalf()const{return nativeHalf;}
+    // Phoenix dispatcher accessors. setPhoenixArch must precede init().
+    void setPhoenixArch(const std::string& request){phoenixRequest=request.empty()?"auto":request;}
+    const phoenix::Profile& phoenixArch()const{return phoenixProfile;}
+    const phoenix::Profile& phoenixDetectedArch()const{return phoenixDetected;}
+    const phoenix::Caps& phoenixCapabilities()const{return phoenixCaps;}
+    std::string driverIdentity()const{std::ostringstream s;s<<driverId<<'|'<<driverName<<'|'<<driverInfo<<'|'<<prop.driverVersion;return s.str();}
     bool isNavi21XT()const{
         return prop.vendorID==0x1002 && std::string(prop.deviceName).find("RX 6950 XT")!=std::string::npos;
     }
