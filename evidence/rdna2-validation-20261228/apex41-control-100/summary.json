@@ -1,0 +1,270 @@
+{
+  "schema": "biocompute-sinclair-benchmark-1",
+  "data": "synthetic (throughput and agreement only)",
+  "train": "repo\\control-41\\synthetic-train.u32",
+  "val": "repo\\control-41\\synthetic-val.u32",
+  "steps": 100,
+  "model": {
+    "batch": 8,
+    "context": 128,
+    "width": 640,
+    "heads": 10,
+    "layers": 10,
+    "vocab": 8000
+  },
+  "sinclair_architecture": true,
+  "lr": "0.0003",
+  "dropout": "0.1",
+  "schedule": {
+    "warmup": 10,
+    "schedule": 100,
+    "min_lr": 3e-05,
+    "interval": 50
+  },
+  "stock_attested": false,
+  "stock_note": "operator attestation only; nothing here reads or changes clocks or power",
+  "device": 0,
+  "arms": {
+    "v22_deep": {
+      "status": "passed",
+      "error": null,
+      "failed_after_step": null,
+      "configuration": {
+        "parameters": 54419200.0,
+        "layers": 10.0,
+        "heads": 10.0,
+        "width": 640.0,
+        "batch": 8.0,
+        "context": 128.0,
+        "vocab": 8000.0,
+        "fast_path": 1.0,
+        "apex_v22": 1.0,
+        "deep_v22": 1.0,
+        "graph_replay": 1.0,
+        "apex_v3": 0.0,
+        "whole_step": 0.0,
+        "async_checkpoint": 1.0,
+        "apex_v31_fp16": null,
+        "f16_accumulate": null,
+        "rdna4_profile": 0.0
+      },
+      "precision": "fp32",
+      "precision_fallback": false,
+      "matrix_auto": null,
+      "steps": 100,
+      "loss": {
+        "first": 9.09874,
+        "last": 9.04994,
+        "final_forward": 9.04638,
+        "validation": 9.06458
+      },
+      "throughput": {
+        "training_only_tokens_per_second": 21587.298910305195,
+        "end_to_end_tokens_per_second": 16620.0,
+        "seconds_per_step": 0.0474353,
+        "last_step_running_tokens_per_second": 21587.5,
+        "training_tokens": 102400.0,
+        "training_wall_seconds": 4.74353,
+        "wall_seconds_including_validation": 6.16124
+      },
+      "phases_seconds": {
+        "batch": 0.00599839,
+        "forward": 1.43314,
+        "backward": 2.72333,
+        "loss": 0.0261648,
+        "optimizer": 0.490829,
+        "checkpoint": 1.4012,
+        "validation": 0.0599593,
+        "final_forward": 0.0145806,
+        "fused_step": 0.0
+      },
+      "synchronization": {
+        "host_submissions": 812.0,
+        "host_wait_ms": 4771.15,
+        "host_wait_ms_per_step": 47.711499999999994,
+        "graph_records": 4.0,
+        "graph_replays": 201.0,
+        "fused_steps": 0.0,
+        "barriers_elided": 0.0
+      },
+      "kernels": {
+        "selected": [
+          {
+            "shape": "1024x640x640",
+            "flags": 2,
+            "precision": "fp32",
+            "kernel": "v2_default",
+            "source": "default"
+          },
+          {
+            "shape": "1024x640x640",
+            "flags": 6,
+            "precision": "fp32",
+            "kernel": "v2_default",
+            "source": "default"
+          },
+          {
+            "shape": "1024x2560x640",
+            "flags": 6,
+            "precision": "fp32",
+            "kernel": "v2_default",
+            "source": "default"
+          },
+          {
+            "shape": "1024x640x2560",
+            "flags": 6,
+            "precision": "fp32",
+            "kernel": "v2_default",
+            "source": "default"
+          },
+          {
+            "shape": "1024x8000x640",
+            "flags": 2,
+            "precision": "fp32",
+            "kernel": "v2_default",
+            "source": "default"
+          },
+          {
+            "shape": "8000x640x1024",
+            "flags": 1,
+            "precision": "fp32",
+            "kernel": "v2_default",
+            "source": "default"
+          },
+          {
+            "shape": "1024x640x8000",
+            "flags": 0,
+            "precision": "fp32",
+            "kernel": "v2_default",
+            "source": "default"
+          },
+          {
+            "shape": "640x2560x1024",
+            "flags": 1,
+            "precision": "fp32",
+            "kernel": "v2_default",
+            "source": "default"
+          },
+          {
+            "shape": "1024x2560x640",
+            "flags": 0,
+            "precision": "fp32",
+            "kernel": "v2_default",
+            "source": "default"
+          },
+          {
+            "shape": "2560x640x1024",
+            "flags": 1,
+            "precision": "fp32",
+            "kernel": "v2_default",
+            "source": "default"
+          },
+          {
+            "shape": "1024x640x2560",
+            "flags": 0,
+            "precision": "fp32",
+            "kernel": "v2_default",
+            "source": "default"
+          },
+          {
+            "shape": "640x640x1024",
+            "flags": 1,
+            "precision": "fp32",
+            "kernel": "v2_default",
+            "source": "default"
+          },
+          {
+            "shape": "1024x640x640",
+            "flags": 0,
+            "precision": "fp32",
+            "kernel": "v2_default",
+            "source": "default"
+          },
+          {
+            "shape": "1920x640x1024",
+            "flags": 1,
+            "precision": "fp32",
+            "kernel": "v2_default",
+            "source": "default"
+          },
+          {
+            "shape": "1024x640x1920",
+            "flags": 0,
+            "precision": "fp32",
+            "kernel": "v2_default",
+            "source": "default"
+          }
+        ],
+        "apex_v3_gemm_calls": 0.0,
+        "v31_fp16_calls": 0.0,
+        "matrix_calls": 0.0,
+        "profile_kernel_calls": 0.0,
+        "profile_entries_accepted": 0,
+        "profile_entries_rejected": 0
+      },
+      "memory": {
+        "vram_process_usage_peak_bytes": 1931214848,
+        "allocated_bytes_including_staging": 2607936512.0,
+        "buffers": 713.0,
+        "device_allocations": 218.0,
+        "arena_blocks": 128.0,
+        "activation_aliases": 9.0
+      },
+      "transfers": {
+        "small_async_uploads": 209.0,
+        "async_checkpoint_snapshots": 2.0,
+        "direct_checkpoint_snapshots": 2.0,
+        "checkpoint_snapshot_seconds": 0.0818135,
+        "checkpoint_disk_seconds_overlapped": 2.65931,
+        "pcie_bytes": {
+          "value": null,
+          "reason": "not counted by the runtime; Vulkan exposes no PCIe counter"
+        }
+      },
+      "checkpoint_integrity": null,
+      "return_code": 0,
+      "process_wall_seconds": 7.360283987996809,
+      "options": {
+        "fast_path": 1,
+        "v22": 1,
+        "deep_v22": 1,
+        "accumulation": 1,
+        "decay": 0.01,
+        "clip": 1,
+        "pooled": 1,
+        "warmup": 10,
+        "schedule": 100,
+        "min_lr": 3e-05,
+        "interval": 50,
+        "graph_replay": 1,
+        "async_checkpoint": 1
+      },
+      "checkpoint": "repo\\control-41\\v22_deep.bin"
+    }
+  },
+  "comparisons": {},
+  "recovery": {
+    "v22_deep": {
+      "status": "passed",
+      "resumed_from_step": 50,
+      "checkpoint_integrity": "verified",
+      "matches_uninterrupted": true,
+      "comparison": {
+        "comparable": true,
+        "values": 163257600,
+        "differing_values": 0,
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+      }
+    }
+  },
+  "gates": {
+    "all_arms_passed": true,
+    "fp32_bit_identical": true,
+    "fp32_tuned_close": true,
+    "mixed_within_delta": true,
+    "recovery": true,
+    "all_passed": true
+  },
+  "note": "Synthetic tokens: throughput and numerical agreement only, not model quality. Time to equivalent validation loss needs intermediate validation, which the runtime does not perform; equal-step validation loss and wall time are reported instead."
+}

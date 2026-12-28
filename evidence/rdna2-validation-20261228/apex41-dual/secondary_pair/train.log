@@ -1,0 +1,151 @@
+apex_version=4.1.0-alpha1 apex_v4=1 packed_partial=0
+0: AMD Radeon RX 6950 XT
+1: AMD Radeon RX 6700 XT
+device=AMD Radeon RX 6700 XT vendor=4098 driver=8388961 local_heap_bytes=12868124672
+subgroup_size_control=1 subgroup_min=32 subgroup_max=64 requested_gemm_subgroup=0
+gpu_profile=generic device_uuid=00000000060000000000000000000000 driver_uuid=414d442d57494e2d4452560000000000 negotiated_api=4206592 queue_family=0 max_storage_bytes=4294967295
+cooperative_matrix_feature=1 cooperative_matrix_enabled=0
+coop_m=16 coop_n=16 coop_k=16 coop_a=0 coop_b=0 coop_c=1 coop_result=1 coop_scope=3
+coop_m=16 coop_n=16 coop_k=16 coop_a=0 coop_b=0 coop_c=0 coop_result=0 coop_scope=3
+coop_m=16 coop_n=16 coop_k=16 coop_a=0 coop_b=0 coop_c=0 coop_result=0 coop_scope=3
+coop_m=16 coop_n=16 coop_k=16 coop_a=7 coop_b=7 coop_c=5 coop_result=5 coop_scope=3
+coop_m=16 coop_n=16 coop_k=16 coop_a=7 coop_b=7 coop_c=5 coop_result=5 coop_scope=3
+coop_m=16 coop_n=16 coop_k=16 coop_a=7 coop_b=3 coop_c=5 coop_result=5 coop_scope=3
+coop_m=16 coop_n=16 coop_k=16 coop_a=7 coop_b=3 coop_c=5 coop_result=5 coop_scope=3
+coop_m=16 coop_n=16 coop_k=16 coop_a=3 coop_b=7 coop_c=5 coop_result=5 coop_scope=3
+coop_m=16 coop_n=16 coop_k=16 coop_a=3 coop_b=7 coop_c=5 coop_result=5 coop_scope=3
+coop_m=16 coop_n=16 coop_k=16 coop_a=3 coop_b=3 coop_c=5 coop_result=5 coop_scope=3
+coop_m=16 coop_n=16 coop_k=16 coop_a=3 coop_b=3 coop_c=5 coop_result=5 coop_scope=3
+native_fp16_available=1 device_id=29663 api_version=4211003 subgroup_size=64 max_shared_bytes=32768 timestamp_bits=64
+staging_host_cached=1
+v41_target=portable v41_async=1
+rdna4_profile=0 local_heap_bytes=12868124672
+native_half_active=0 fused_qkv=1
+matrix_active=0 matrix_wave=0
+apex_v3_active=1 v3_configurations=7 v3_scratch_elements=4194304
+native_v2=1 parameters=54419200 layers=10 heads=10 width=640 batch=8 context=128 vocab=8000 dropout=0.1
+allocated_bytes_including_staging=1971650560 buffers=712 allocations=216 pooled_buffers=624 arena_blocks=128
+fast_path=1 grouped_layers=1 apex_v22=1 apex_v3=1 whole_step=1 v22_gemm_candidates=1 async_checkpoint=1 deep_v22=1 graph_replay=1
+runtime_kernel=1024x1920x640 flags=2 precision=fp32 kernel=v3_128x128 source=default
+runtime_kernel=1024x640x640 flags=6 precision=fp32 kernel=v3_128x128 source=default
+runtime_kernel=1024x2560x640 flags=6 precision=fp32 kernel=v3_128x128 source=default
+runtime_kernel=1024x640x2560 flags=6 precision=fp32 kernel=v3_128x128 source=default
+runtime_kernel=1024x8000x640 flags=2 precision=fp32 kernel=v3_128x128 source=default
+runtime_kernel=8000x640x1024 flags=1 precision=fp32 kernel=v3_128x128 source=default
+runtime_kernel=1024x640x8000 flags=0 precision=fp32 kernel=v3_128x128 source=default
+runtime_kernel=640x2560x1024 flags=1 precision=fp32 kernel=v3_128x128 source=default
+runtime_kernel=1024x2560x640 flags=0 precision=fp32 kernel=v3_128x128 source=default
+runtime_kernel=2560x640x1024 flags=1 precision=fp32 kernel=v3_128x128 source=default
+runtime_kernel=1024x640x2560 flags=0 precision=fp32 kernel=v3_128x128 source=default
+runtime_kernel=640x640x1024 flags=1 precision=fp32 kernel=v3_128x64 source=default
+runtime_kernel=1024x640x640 flags=0 precision=fp32 kernel=v3_128x128 source=default
+runtime_kernel=1920x640x1024 flags=1 precision=fp32 kernel=v3_128x128 source=default
+runtime_kernel=1024x640x1920 flags=0 precision=fp32 kernel=v3_128x128 source=default
+step=1 loss=9.12575 lr=3e-05 tokens_per_second=17252.1
+step=2 loss=9.13152 lr=6e-05 tokens_per_second=17406.8
+step=3 loss=9.12947 lr=9e-05 tokens_per_second=17507.5
+step=4 loss=9.05789 lr=0.00012 tokens_per_second=17602.6
+step=5 loss=9.0921 lr=0.00015 tokens_per_second=17618
+step=6 loss=9.11695 lr=0.00018 tokens_per_second=17578.2
+step=7 loss=9.11259 lr=0.00021 tokens_per_second=17558.1
+step=8 loss=9.11992 lr=0.00024 tokens_per_second=17542.3
+step=9 loss=9.09158 lr=0.00027 tokens_per_second=17528.5
+step=10 loss=9.10492 lr=0.0003 tokens_per_second=17517.9
+step=11 loss=9.15539 lr=0.000299918 tokens_per_second=17511.3
+step=12 loss=9.12694 lr=0.000299671 tokens_per_second=17519.1
+step=13 loss=9.11541 lr=0.00029926 tokens_per_second=17511.2
+step=14 loss=9.11365 lr=0.000298686 tokens_per_second=17507.4
+step=15 loss=9.13553 lr=0.000297949 tokens_per_second=17514
+step=16 loss=9.11356 lr=0.00029705 tokens_per_second=17509.5
+step=17 loss=9.12184 lr=0.00029599 tokens_per_second=17504.7
+step=18 loss=9.13356 lr=0.00029477 tokens_per_second=17509.3
+step=19 loss=9.13478 lr=0.000293393 tokens_per_second=17516.3
+step=20 loss=9.11668 lr=0.000291859 tokens_per_second=17511.6
+step=21 loss=9.10319 lr=0.00029017 tokens_per_second=17507.2
+step=22 loss=9.11501 lr=0.000288329 tokens_per_second=17502.4
+step=23 loss=9.11871 lr=0.000286337 tokens_per_second=17499
+step=24 loss=9.08204 lr=0.000284198 tokens_per_second=17324.2
+step=25 loss=9.1113 lr=0.000281913 tokens_per_second=17336.4
+step=26 loss=9.09857 lr=0.000279486 tokens_per_second=17348
+step=27 loss=9.13579 lr=0.00027692 tokens_per_second=17347.5
+step=28 loss=9.10944 lr=0.000274217 tokens_per_second=17350.2
+step=29 loss=9.11886 lr=0.000271381 tokens_per_second=17352.8
+step=30 loss=9.12348 lr=0.000268416 tokens_per_second=17359.8
+step=31 loss=9.10849 lr=0.000265325 tokens_per_second=17362.3
+step=32 loss=9.12321 lr=0.000262111 tokens_per_second=17363.2
+step=33 loss=9.10523 lr=0.000258779 tokens_per_second=17363.4
+step=34 loss=9.11945 lr=0.000255333 tokens_per_second=17361.6
+step=35 loss=9.12144 lr=0.000251776 tokens_per_second=17367.3
+step=36 loss=9.07575 lr=0.000248114 tokens_per_second=17366.5
+step=37 loss=9.12229 lr=0.000244351 tokens_per_second=17365.9
+step=38 loss=9.09884 lr=0.000240491 tokens_per_second=17371.1
+step=39 loss=9.06696 lr=0.000236539 tokens_per_second=17371.6
+step=40 loss=9.10454 lr=0.0002325 tokens_per_second=17376.8
+step=41 loss=9.09624 lr=0.000228379 tokens_per_second=17377.1
+step=42 loss=9.12525 lr=0.00022418 tokens_per_second=17377.4
+step=43 loss=9.10403 lr=0.000219909 tokens_per_second=17377.6
+step=44 loss=9.10545 lr=0.000215572 tokens_per_second=17376.4
+step=45 loss=9.09646 lr=0.000211173 tokens_per_second=17377.3
+step=46 loss=9.08704 lr=0.000206717 tokens_per_second=17376.7
+step=47 loss=9.10533 lr=0.000202211 tokens_per_second=17381.4
+step=48 loss=9.12415 lr=0.000197659 tokens_per_second=17384.3
+step=49 loss=9.07552 lr=0.000193068 tokens_per_second=17384.4
+step=50 loss=9.09977 lr=0.000188443 tokens_per_second=17387.7
+step=51 loss=9.09778 lr=0.000183788 tokens_per_second=15116.7
+step=52 loss=9.06036 lr=0.000179111 tokens_per_second=15157.9
+step=53 loss=9.05108 lr=0.000174417 tokens_per_second=15201.2
+step=54 loss=9.10111 lr=0.000169711 tokens_per_second=15243.3
+step=55 loss=9.05564 lr=0.000165 tokens_per_second=15279.7
+step=56 loss=9.09681 lr=0.000160289 tokens_per_second=15313.1
+step=57 loss=9.08344 lr=0.000155583 tokens_per_second=15344.4
+step=58 loss=9.08188 lr=0.000150889 tokens_per_second=15374.9
+step=59 loss=9.09076 lr=0.000146212 tokens_per_second=15404
+step=60 loss=9.08964 lr=0.000141558 tokens_per_second=15433.7
+step=61 loss=9.06455 lr=0.000136932 tokens_per_second=15462.7
+step=62 loss=9.11871 lr=0.000132341 tokens_per_second=15491
+step=63 loss=9.07992 lr=0.000127789 tokens_per_second=15520.2
+step=64 loss=9.09337 lr=0.000123283 tokens_per_second=15548.9
+step=65 loss=9.05762 lr=0.000118827 tokens_per_second=15574.4
+step=66 loss=9.05986 lr=0.000114428 tokens_per_second=15600.8
+step=67 loss=9.09991 lr=0.000110091 tokens_per_second=15625.1
+step=68 loss=9.06921 lr=0.00010582 tokens_per_second=15650.9
+step=69 loss=9.08658 lr=0.000101621 tokens_per_second=15676.1
+step=70 loss=9.09964 lr=9.75e-05 tokens_per_second=15700.4
+step=71 loss=9.07883 lr=9.34609e-05 tokens_per_second=15724.2
+step=72 loss=9.08156 lr=8.9509e-05 tokens_per_second=15747.5
+step=73 loss=9.06196 lr=8.5649e-05 tokens_per_second=15768.3
+step=74 loss=9.07351 lr=8.18857e-05 tokens_per_second=15790.2
+step=75 loss=9.04669 lr=7.82237e-05 tokens_per_second=15809.9
+step=76 loss=9.0593 lr=7.46674e-05 tokens_per_second=15831.1
+step=77 loss=9.08435 lr=7.12211e-05 tokens_per_second=15849.9
+step=78 loss=9.09715 lr=6.78891e-05 tokens_per_second=15869.5
+step=79 loss=9.04619 lr=6.46754e-05 tokens_per_second=15886.6
+step=80 loss=9.08346 lr=6.1584e-05 tokens_per_second=15903.4
+step=81 loss=9.05088 lr=5.86185e-05 tokens_per_second=15921.8
+step=82 loss=9.06524 lr=5.57827e-05 tokens_per_second=15940.1
+step=83 loss=9.05263 lr=5.30799e-05 tokens_per_second=15957
+step=84 loss=9.08453 lr=5.05135e-05 tokens_per_second=15973.8
+step=85 loss=9.04139 lr=4.80866e-05 tokens_per_second=15990.6
+step=86 loss=9.04836 lr=4.58021e-05 tokens_per_second=16004.6
+step=87 loss=9.08893 lr=4.36628e-05 tokens_per_second=16019.4
+step=88 loss=9.07037 lr=4.16714e-05 tokens_per_second=16035.7
+step=89 loss=9.04962 lr=3.98302e-05 tokens_per_second=16050
+step=90 loss=9.07039 lr=3.81415e-05 tokens_per_second=16063.7
+step=91 loss=9.07136 lr=3.66074e-05 tokens_per_second=16076.5
+step=92 loss=9.04816 lr=3.52297e-05 tokens_per_second=16090.9
+step=93 loss=9.04495 lr=3.40101e-05 tokens_per_second=16103.4
+step=94 loss=9.06255 lr=3.29501e-05 tokens_per_second=16117.5
+step=95 loss=9.08168 lr=3.2051e-05 tokens_per_second=16131.6
+step=96 loss=9.06405 lr=3.13138e-05 tokens_per_second=16143.2
+step=97 loss=9.05313 lr=3.07395e-05 tokens_per_second=16156.1
+step=98 loss=9.07256 lr=3.03289e-05 tokens_per_second=16167.8
+step=99 loss=9.0528 lr=3.00822e-05 tokens_per_second=16179.4
+step=100 loss=9.0532 lr=3e-05 tokens_per_second=16192.4
+initial_loss=9.12575 final_loss=9.04878 training_wall_seconds=6.32402 training_tokens=102400
+validation_loss=9.06626 validation_batches=4
+training_wall_seconds_including_validation=7.68647 end_to_end_tokens_per_second=13322.1
+profile_batch_s=0.00599713 profile_forward_s=0 profile_backward_s=0 profile_loss_s=0 profile_optimizer_s=0.000145829 profile_checkpoint_s=1.72564 profile_validation_s=0.0693932 profile_final_forward_s=0.0173072 profile_sync_submissions=212 profile_sync_wall_ms=6719.21 profile_gpu_samples=0 profile_gpu_ms=0 descriptor_hits=660 descriptor_allocations=880 matrix_calls=0 matrix_shape_fallbacks=0 qkv_backward_calls=0 async_snapshots=2 checkpoint_snapshot_s=0.846492 checkpoint_disk_s=1.74628 checkpoint_wait_s=0.878785 graph_records=3 graph_replays=102 activation_aliases=9 direct_snapshots=2 small_uploads=309 loss_scale=1 loss_scale_retries=0 apex_v3_calls=287 fused_steps=100 profile_fused_step_s=5.86218 v31_fp16_calls=0 profile_kernel_calls=0 barriers_elided=62 vram_process_usage_peak_bytes=1914437632
+v4_active_s=5.86832 v4_active_tps=17449.6 v4_train_tps=16192.2 v4_effective_precision=fp32
+allocated_bytes_including_staging=2624713728 buffers=715 allocations=219 pooled_buffers=624 arena_blocks=128
+CATALYST_METRICS {"end_to_end_tokens_per_second":13322.1,"training_tokens":102400,"training_wall_seconds":6.32402}
+PASS

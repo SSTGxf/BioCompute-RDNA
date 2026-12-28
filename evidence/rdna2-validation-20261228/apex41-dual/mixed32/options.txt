@@ -1,0 +1,7 @@
+apex_v4=2
+budget_mib=14336
+warmup=10
+schedule=100
+min_lr=0.00003
+interval=50
+accumulation=1
