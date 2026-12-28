@@ -860,7 +860,7 @@ int main(int argc,char** argv){try{
     bool generateMode=argc==17&&std::string(argv[12])=="--generate";
     bool dataMode=(argc==16||argc==17)&&std::string(argv[12])=="--corpus";
     req(argc==12||argc==14||dataMode||generateMode,"Usage: biocompute_apex_v2 B T D heads layers vocab steps shader_dir device dropout lr [weights.bin evidence.bin | --corpus train.u32 val.u32 checkpoint.bin [resume.bin]]");
-    U B=parse(argv[1],8),T=parse(argv[2],128),D=parse(argv[3],opt.v4?1024:640),A=parse(argv[4],32),L=parse(argv[5],opt.v4?11:10),V=parse(argv[6],8000),steps=parse(argv[7],100000),device=parse(argv[9],1024);
+    U B=parse(argv[1],8),T=parse(argv[2],128),D=parse(argv[3],(opt.v4||opt.v42)?1024:640),A=parse(argv[4],32),L=parse(argv[5],(opt.v4||opt.v42)?11:10),V=parse(argv[6],8000),steps=parse(argv[7],100000),device=parse(argv[9],1024);
     size_t end=0;float dropout=std::stof(argv[10],&end);req(end==std::strlen(argv[10]),"Invalid dropout");float lr=std::stof(argv[11],&end);req(end==std::strlen(argv[11]),"Invalid LR");
     req(steps&&B&&T&&D&&A&&L&&V&&opt.minLR<=lr,"Positive config required");req(opt.accumulation==1||dataMode,"Accumulation requires corpus mode");req(!opt.dynamicScale||dataMode,"Dynamic scaling requires corpus mode");
     uint64_t dataKey=14695981039346656037ull;std::vector<U> train,val;

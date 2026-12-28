@@ -45,9 +45,10 @@ public:
         auto budget=e.deviceLocalBudget();
         if(e.allocatedBytes()+total>e.allocationLimitBytes()){std::cout<<"checkpoint_v3_device_snapshot=refused reason=allocation_budget\n";return false;}
         if(budget[0]>=0&&budget[1]+int64_t(total+headroom)>budget[0]){std::cout<<"checkpoint_v3_device_snapshot=refused reason=driver_budget\n";return false;}
-        // Snapshot buffers of at most 256 MiB, filled with whole tensors in order.
-        const VkDeviceSize cap=VkDeviceSize(256)<<20;VkDeviceSize used=0;std::vector<VkDeviceSize> sizes;
-        for(auto& s:sources){if(used&&used+s.bytes>cap){sizes.push_back(used);used=0;}used+=s.bytes;}
+        // Snapshot buffers of at most 256 MiB (and the device's storage-buffer range), filled
+        // with whole tensors in order.
+        const VkDeviceSize cap=std::min<VkDeviceSize>(VkDeviceSize(256)<<20,e.maxStorageBytes()/4*4);VkDeviceSize used=0;std::vector<VkDeviceSize> sizes;
+        for(auto& s:sources){if(s.bytes>cap){std::cout<<"checkpoint_v3_device_snapshot=refused reason=tensor_exceeds_buffer_range\n";return false;}if(used&&used+s.bytes>cap){sizes.push_back(used);used=0;}used+=s.bytes;}
         if(used)sizes.push_back(used);
         for(auto bytes:sizes){size_t id=e.tryFloats(size_t(bytes/4));if(id==SIZE_MAX){std::cout<<"checkpoint_v3_device_snapshot=refused reason=allocation_failed\n";snap.clear();return false;}snap.push_back(id);}
         std::cout<<"checkpoint_v3_device_snapshot=reserved bytes="<<total<<" buffers="<<snap.size()<<"\n";return true;
@@ -153,14 +154,19 @@ private:
     void finishWriter(){auto w=std::move(writer);slots[writerSlot].state=Slot::Free;w.get();}
     // Runs on the writer thread for payload chunks (strictly in order) and on the caller thread
     // for the header and trailer. The finite check covers payload floats only.
+    // Payload chunks: the sequential FNV digest and finite check run on a helper thread while
+    // this thread writes the same bytes, and both finish before the chunk's slot is released.
     void writeChunk(const char* data,size_t n,bool payload){
-        auto c0=std::chrono::steady_clock::now();
-        digest=fnv(digest,data,n);
-        if(payload)for(size_t i=0;i+4<=n;i+=4){float v;std::memcpy(&v,data+i,4);if(!std::isfinite(v)){finite=false;break;}}
+        auto check=[this,data,n,payload]{auto c0=std::chrono::steady_clock::now();digest=fnv(digest,data,n);
+            if(payload)for(size_t i=0;i+4<=n;i+=4){float v;std::memcpy(&v,data+i,4);if(!std::isfinite(v)){finite=false;break;}}
+            return std::chrono::duration<double>(std::chrono::steady_clock::now()-c0).count();};
+        std::future<double> sum;if(payload&&n>=(1u<<20))sum=std::async(std::launch::async,check);
+        double checksumSeconds=sum.valid()?0:check();
         auto c1=std::chrono::steady_clock::now();
         size_t put=std::fwrite(data,1,n,file);
-        auto c2=std::chrono::steady_clock::now();
-        timers.checksum+=std::chrono::duration<double>(c1-c0).count();timers.serialize+=std::chrono::duration<double>(c2-c1).count();
+        timers.serialize+=std::chrono::duration<double>(std::chrono::steady_clock::now()-c1).count();
+        if(sum.valid())checksumSeconds=sum.get();
+        timers.checksum+=checksumSeconds;
         req(put==n,"Checkpoint write");written+=n;timers.bytes+=n;
     }
     void publish(){
