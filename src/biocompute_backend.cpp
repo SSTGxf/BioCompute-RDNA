@@ -322,6 +322,11 @@ CaseResult run_case(ComputeBackend& be, const KernelConfig& cfg, const HostMatri
         if (t.disjoint) { ++r.disjoint_discarded; continue; }
         gpu.push_back(t.gpu_ms);
     }
+    // Re-check the output of the last timed call: an intermittent race or a fault under sustained
+    // load must not hide behind a correct first run.
+    be.download(buf.c, c.data(), cb);
+    ValidationResult again = validate_gemm(in, c, act);
+    if (!again.passed) { r.status = "unstable"; r.note = "first run correct, last timed run wrong: " + again.detail; r.val = again; return r; }
     r.repeats = reps;
     r.gpu = summarize(gpu);
     r.wall = summarize(wall);
@@ -498,7 +503,9 @@ int cmd_validate(const Options& o) {
                 r = run_case(*be, k, in, act, true, quick, 0, false);
             } catch (const DeviceLost& e) {
                 r.shape = s; r.kernel = k.id; r.config = k.canonical(); r.status = "device-lost"; r.note = e.what();
-                std::string why; be->recover(why); r.note += "; " + why;
+                std::string why;
+                const bool ok = be->recover(why);
+                r.note += std::string(ok ? "; recovered: " : "; recovery FAILED: ") + why;
             }
             if (r.status != "unavailable") kernelOk[k.id] = kernelOk.count(k.id) ? kernelOk[k.id] && r.status == "ok" : r.status == "ok";
             if (r.status != "ok" && r.status != "unavailable") ++failures;
@@ -509,6 +516,28 @@ int cmd_validate(const Options& o) {
             rows.push_back(r);
         }
         ++cases;
+    }
+    // Row-chunked dispatch path (gRowBase) for every kernel: a tiny per-dispatch limit forces
+    // dozens of chunks on a non-aligned shape.
+    {
+        Options chunked = quick;
+        chunked.policy.max_gflop_per_dispatch = 0.0005;
+        GemmShape s{257, 131, 67};
+        HostMatrices in = make_inputs(s, o.seed + 4242, true);
+        for (auto& k : ks) {
+            CaseResult r;
+            try { r = run_case(*be, k, in, Activation::Relu, true, chunked, 0, false); }
+            catch (const std::exception& e) { r.shape = s; r.kernel = k.id; r.config = k.canonical(); r.status = "error"; r.note = e.what(); }
+            r.workload += " [chunked dispatch]";
+            if (r.status == "ok" && r.dispatches < 2 && be->adapter().backend != BackendKind::Cpu) { r.status = "invalid"; r.note = "chunking not exercised"; }
+            if (r.status != "unavailable") kernelOk[k.id] = kernelOk.count(k.id) ? kernelOk[k.id] && r.status == "ok" : r.status == "ok";
+            if (r.status != "ok" && r.status != "unavailable") ++failures;
+            write_case(j, r);
+            rows.push_back(r);
+            if (!o.summaryOnly)
+                std::printf("%-16s %-4s %-12s %s (%u dispatches)%s\n", shape_str(s).c_str(), k.id.c_str(), r.status.c_str(), r.workload.c_str(),
+                            r.dispatches, r.note.empty() ? "" : ("  " + r.note).c_str());
+        }
     }
     j.end_array();
     for (auto& [id, ok] : kernelOk) sel.mark_validated(id, ok);
@@ -715,6 +744,7 @@ int cmd_tune(const Options& o) {
                 ++lostEvents; r.shape = s; r.kernel = k.id; r.config = k.canonical(); r.status = "device-lost"; r.note = e.what();
                 std::string why; be->recover(why);
             }
+            if (k.id.size() != 2 || k.id[0] != 'F') be->release_kernel(k);  // keep built-ins, drop candidates
             std::string verdict;
             const double relMad = r.gpu.n ? r.gpu.mad / std::max(r.gpu.median, 1e-9) : 1.0;
             if (r.status == "unavailable") { verdict = "unavailable"; ++unavailable; }
@@ -1032,7 +1062,7 @@ int cmd_compile(const Options& o) {
         .key("failures").begin_array();
     const auto t0 = Clock::now();
     for (auto& k : space) {
-        try { be->prepare_kernel(k); }
+        try { be->prepare_kernel(k); be->release_kernel(k); }
         catch (const std::exception& e) { ++failed; j.begin_object().kv("config", k.canonical()).kv("error", e.what()).end_object(); std::printf("FAIL %s: %s\n", k.canonical().c_str(), e.what()); }
     }
     j.end_array().kv("compiled", uint64_t(space.size() - failed)).kv("total", uint64_t(space.size()))

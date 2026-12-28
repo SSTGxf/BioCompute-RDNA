@@ -296,7 +296,10 @@ ValidationResult validate_gemm(const HostMatrices& in, const std::vector<float>&
             double tol = tscale * m + 1e-6;
             if (act == Activation::Gelu) tol = tol * 1.2 + 2e-6 * std::fabs(ref) + 1e-6;
             ++acc.checked;
-            if (!std::isfinite(got)) { acc.nonfinite = true; ++acc.viol; continue; }
+            if (!std::isfinite(got)) {
+                if (!acc.viol) { std::ostringstream o; o << "non-finite C[" << row << "][" << j << "]=" << got << " ref=" << ref; acc.first = o.str(); }
+                acc.nonfinite = true; ++acc.viol; continue;
+            }
             const double e = std::fabs(got - ref);
             acc.maxAbs = std::max(acc.maxAbs, e);
             acc.maxRel = std::max(acc.maxRel, e / std::max(std::fabs(ref), 1e-3));

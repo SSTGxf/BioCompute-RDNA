@@ -50,7 +50,8 @@ struct GemmChunkPlan {
     uint64_t device_bytes = 0;  // peak device bytes of one panel step
     bool fits_without_chunking = false;
 };
-GemmChunkPlan plan_gemm_chunks(const GemmShape& s, uint64_t budget_bytes, bool bias, uint32_t row_align = 64);
+GemmChunkPlan plan_gemm_chunks(const GemmShape& s, uint64_t budget_bytes, bool bias, uint32_t row_align = 64,
+                               uint64_t max_resource_bytes = ~0ull);  // per-buffer API limit (D3D11: max(128 MiB, VRAM/4))
 
 // Runs a host-resident GEMM on any backend through device panels (B column panels are packed on
 // the host when B does not fit). Results are exactly those of the selected kernel on each panel.

@@ -2,6 +2,8 @@
 // and constraints, validation sensitivity, statistics, tuning cache and selection rules.
 #include "backend/kernels.hpp"
 #include "backend/memory.hpp"
+#include "backend/pooled.hpp"
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -132,7 +134,52 @@ static void stats_cache_selector_tests() {
     std::filesystem::remove(path);
 }
 
+// Device-loss bookkeeping: handles from before recovery are invalid, new ones must work.
+namespace {
+class FakeBackend final : public PooledBackend {
+public:
+    FakeBackend() { init_pool([](uint64_t n) -> void* { return new char[n]; }, [](void* p) { delete[] static_cast<char*>(p); }, 64ull << 20); }
+    ~FakeBackend() override { release_all(); pool_.reset(); }
+    const AdapterInfo& adapter() const override { return a_; }
+    Capabilities capabilities() const override { return {}; }
+    void upload(BufferHandle h, const void* s, uint64_t n) override { std::memcpy(raw(h), s, n); }
+    void download(BufferHandle h, void* d, uint64_t n) override { std::memcpy(d, raw(h), n); }
+    uint64_t download_async(BufferHandle, uint64_t) override { return 0; }
+    bool readback_ready(uint64_t) override { return true; }
+    void readback_take(uint64_t, void*, uint64_t) override {}
+    void prepare_kernel(const KernelConfig&) override {}
+    DispatchTiming gemm(const GemmArgs&, const KernelConfig&, const DispatchPolicy&) override { return {}; }
+    void synchronize() override {}
+    bool recover(std::string&) override { pool_->trim(); invalidate_all(); return true; }  // leaks old blocks by design in this fake
+    std::string kernel_version() const override { return "fake"; }
+private:
+    AdapterInfo a_;
+};
+}  // namespace
+
+static void recovery_tests() {
+    FakeBackend be;
+    BufferHandle old = be.create_buffer(1024, "old");
+    std::string why;
+    be.recover(why);
+    bool lost = false;
+    try { uint32_t x = 1; be.upload(old, &x, 4); } catch (const DeviceLost&) { lost = true; }
+    CHECK(lost);  // stale handle refused
+    BufferHandle fresh = be.create_buffer(1024, "new");
+    uint32_t v = 42, back = 0;
+    bool ok = true;
+    try { be.upload(fresh, &v, 4); be.download(fresh, &back, 4); } catch (...) { ok = false; }
+    CHECK(ok && back == 42);  // buffers created after recovery are usable
+    be.release(old);
+    be.release(fresh);
+    CHECK(be.memory_stats().in_use == 0);
+    // Per-resource API limit is honoured by the chunk planner.
+    auto p = plan_gemm_chunks({8192, 8192, 8192}, 1024ull << 20, false, 64, 320ull << 20);
+    CHECK(uint64_t(p.rows) * 8192 * 4 <= (320ull << 20) && uint64_t(p.cols) * 8192 * 4 <= (320ull << 20));
+}
+
 int main() {
+    recovery_tests();
     pool_tests();
     plan_tests();
     kernel_tests();

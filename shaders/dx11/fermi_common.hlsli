@@ -61,7 +61,12 @@ float bc_epilogue(float v, uint c)
     if (gAct == 1)
         v = max(v, 0.0f);
     else if (gAct == 2)
-        v = 0.5f * v * (1.0f + tanh(0.7978845608f * (v + 0.044715f * v * v * v)));
+    {
+        // tanh(u) = 1 - 2/(exp(2u)+1): saturates to +-1 instead of inf/inf = NaN. fxc lowers the
+        // tanh intrinsic to an exp ratio that overflows for |u| > ~44 (found on WARP in CI).
+        float u = clamp(0.7978845608f * (v + 0.044715f * v * v * v), -20.0f, 20.0f);
+        v = 0.5f * v * (2.0f - 2.0f / (exp(2.0f * u) + 1.0f));
+    }
     return v;
 }
 void bc_store_c(uint r, uint c, float v)

@@ -114,10 +114,12 @@ MemoryStats MemoryPool::stats() const {
     return s_;
 }
 
-GemmChunkPlan plan_gemm_chunks(const GemmShape& s, uint64_t budget, bool bias, uint32_t align) {
+GemmChunkPlan plan_gemm_chunks(const GemmShape& s, uint64_t budget, bool bias, uint32_t align, uint64_t maxRes) {
     auto r = [](uint64_t x) { return MemoryPool::round_size(x); };
     auto need = [&](uint64_t rows, uint64_t cols) {
-        return r(rows * s.k * 4) + r(uint64_t(s.k) * cols * 4) + r(rows * cols * 4) + (bias ? r(cols * 4) : 0);
+        const uint64_t a = r(rows * s.k * 4), b = r(uint64_t(s.k) * cols * 4), c = r(rows * cols * 4);
+        if (a > maxRes || b > maxRes || c > maxRes) return ~uint64_t(0);  // one buffer above the API limit
+        return uint64_t(a + b + c + (bias ? r(cols * 4) : 0));
     };
     GemmChunkPlan p;
     p.rows = s.m;
@@ -152,7 +154,7 @@ ChunkedGemmReport chunked_gemm(ComputeBackend& be, const KernelConfig& cfg, cons
                                const DispatchPolicy& p) {
     ChunkedGemmReport rep;
     auto t0 = std::chrono::steady_clock::now();
-    rep.plan = plan_gemm_chunks(s, budget, bias != nullptr);
+    rep.plan = plan_gemm_chunks(s, budget, bias != nullptr, 64, be.capabilities().max_buffer_bytes);
     const uint32_t R = rep.plan.rows, Cc = rep.plan.cols;
     struct Guard {
         ComputeBackend& be;

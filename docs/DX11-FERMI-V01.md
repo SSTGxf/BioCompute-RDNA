@@ -83,8 +83,8 @@ performance path.
 | GPU timing | `TIMESTAMP_DISJOINT` + two `TIMESTAMP` queries bracketing all dispatches of one call; disjoint samples discarded |
 | Staging and readback | persistent staging pool (upload and readback), reuse gated by event queries; `download_async` / `readback_ready` / `readback_take` |
 | Persistent allocation | memory engine pool (below); buffers recycled across calls |
-| Device removal | `DXGI_ERROR_DEVICE_REMOVED/RESET/HUNG` mapped to `DeviceLost` with `GetDeviceRemovedReason`; `recover()` recreates the device on the same adapter, invalidates every buffer handle and reuses cached bytecode. Benchmarks record the event, mark the kernel unstable and continue |
-| TDR safety | dispatches split into row chunks of at most `--max-gflop-per-dispatch` (default 4 GFLOP) so no single dispatch approaches the 2 s watchdog, even for F0 at 4096³ |
+| Device removal | `DXGI_ERROR_DEVICE_REMOVED/RESET/HUNG` mapped to `DeviceLost` with `GetDeviceRemovedReason`; `recover()` recreates the device on the same adapter, invalidates every pre-loss buffer handle and reuses cached bytecode; buffers created afterwards work (unit-tested after the independent review found they did not). Benchmarks record the event, mark the case and continue; not yet exercised by a real TDR |
+| TDR safety | dispatches split into row chunks of at most `--max-gflop-per-dispatch` (default 4 GFLOP), each flushed separately (Fermi is preempted only between DMA buffers), so no single submission approaches the 2 s watchdog, even for F0 at 4096³. Untested on Fermi; lower the limit if a TDR is seen |
 | RDP / no session | no window, swap chain or display dependency; see the RDP note above |
 | No silent WARP | WARP / Basic Render Driver flagged `software`, refused unless `--allow-software`; `--require-hardware` makes it fatal; results carry `validation_class` |
 
@@ -109,18 +109,30 @@ C = act(A·B + bias), FP32, row-major, any M, N, K (guarded loads and stores, al
 GF110 considerations built into the template (`fermi_gemm_rb.hlsl`): a strided
 thread-to-output mapping so a warp reads one or two consecutive shared words per step
 (broadcast/conflict-free on 32 four-byte banks) and writes 128-byte contiguous C segments;
-A stored k-major with a configurable pad against transposing-store bank conflicts; at most
-64 accumulators per thread (GF110 allows 63 registers); shared memory ≤ 32 KB (cs_5_0) and
+A stored k-major with a configurable pad against transposing-store bank conflicts; the
+standard search space keeps 4–32 accumulators per thread (GF110 allows 63 registers per
+thread, so 8×8 register blocks would spill and appear only in the exhaustive space); shared memory ≤ 32 KB (cs_5_0) and
 the tuner's standard space keeps 64–256 threads per group for occupancy on 16 SMs with 48 KB
 shared and 32 K registers each. These are design inputs; which configuration wins on the
 GTX 570 is what the tuner measures.
 
 **Correctness gate.** Before any timing, the output buffer is filled with NaN, the kernel
 runs once and the result is compared with a double-precision CPU reference using a per-element
-rounding bound (8·√K·ε·Σ|a·b| + 1e-6) that still catches a single wrong or missing product
-term. Shapes up to 2³¹ multiply-adds are checked completely; larger ones check every column of
-at least 96 rows including all tile boundaries. A kernel that fails, or produces a non-finite
-value, is never eligible for F9 or the cache.
+rounding bound (8·√K·ε·Σ|a·b| + 1e-6). At the small K of the validation shapes (≤ 260) this
+catches a single wrong or missing product term; at K in the thousands a single missing term can
+hide inside rounding noise (an independent check measured 5 % undetected at K = 1024, 23 % at
+K = 4096), while tile-, K-tail- and indexing-class bugs are still caught. That is why `validate`
+uses small-K, non-aligned shapes, plus a row-chunked pass of every kernel (5–17 dispatches per
+call) for the TDR chunking path. The output of the last timed call is validated again, so a
+kernel that is right once and wrong under repetition is reported `unstable`. Shapes up to 2³¹
+multiply-adds are checked completely; larger ones check every column of at least 96 rows
+including all tile boundaries. A kernel that fails, or produces a non-finite value, is never
+eligible for F9 or the cache.
+
+**GELU overflow (found by Windows CI).** The first CI run on WARP produced NaN in the fused
+GELU for large pre-activations: the Direct3D compiler lowers `tanh` to an exponential ratio that
+overflows to inf/inf. Software Vulkan did not show it. The epilogue now uses the saturating form
+1 − 2/(e^{2u}+1) with a clamped argument; the same lowering applies on real D3D11 GPUs.
 
 ## Memory engine (Phase 4) — `src/backend/memory.cpp`
 
@@ -138,6 +150,11 @@ allocation failure, peak reporting, host offload round-trip, asynchronous readba
 GEMM under a 1 MiB budget and TDR dispatch chunking.
 
 ## Catalyst (Phase 5) — `tools/catalyst_dx11.py`, `biocompute_backend tune`
+
+Every configuration of the standard space (819) was executed offline on two non-aligned shapes
+with fused bias + GELU on software Vulkan: zero numerical rejections. (That run also exposed a
+tuner that kept every compiled pipeline resident until lavapipe crashed; candidates are now
+released after measurement.)
 
 Tunable: thread-group shape (via tile ÷ register block), tile dimensions, K slice, register
 blocking, loop unrolling, vector loads, shared-memory padding, double buffering and the
@@ -213,9 +230,9 @@ backend is not supported in v0.1.**
 
 | Requirement | Offline | CI | Physical |
 |---|---|---|---|
-| Existing Vulkan regression suite | 103/103 run, 2 skipped as before (lavapipe) | Linux CI | — |
-| DX11 shaders compile | glslang HLSL → SPIR-V, all F0–F8 | Windows: `d3dcompiler_47` cs_5_0, F0–F8 + full standard space | pending |
-| CPU-reference numerical validation | F0–F9 on lavapipe and CPU | Windows: F0–F9 on WARP | pending |
+| Existing Vulkan regression suite | all pass, 2 subgroup skips as on main (lavapipe) | Linux CI | — |
+| DX11 shaders compile | glslang HLSL → SPIR-V, F0–F8 and all 819 standard configurations (also executed) | Windows: `d3dcompiler_47` cs_5_0 for F0–F8 and the quick space (gating), standard space (informational) | pending |
+| CPU-reference numerical validation | F0–F9, chunked dispatch, on lavapipe and CPU | Windows: F0–F9 on WARP (first run found the GELU overflow above) | pending |
 | Adapter selection verified | ranking, software refusal tests | WARP refused without flag | pending (GTX 570 vs HD 4600) |
 | No silent software fallback | tested | tested | — |
 | Memory allocation and recovery | memtest on lavapipe and CPU | memtest on WARP | pending |
@@ -224,8 +241,8 @@ backend is not supported in v0.1.**
 | Windows CI build and package | MinGW cross-compile | MSVC build, package, slim DX11 artifact, launcher smoke on WARP | — |
 | 30-minute stability test | provided; short runs on lavapipe | 12 s smoke on WARP | pending |
 
-"Pending" means it requires the physical GTX 570. See the pull request for the CI runs that
-back the CI column.
+"Pending" means it requires the physical GTX 570. The CI column describes what the workflows
+run; the pull request links the runs and states which passed.
 
 ## Command reference
 
@@ -251,7 +268,12 @@ Common options: `--backend auto|dx11|vulkan|cpu`, `--adapter`, `--allow-software
   behaviour, performance, TDR, device removal or RDP/session-0 behaviour on Fermi.
 - Device-removal recovery is implemented and reachable but has not seen a real TDR.
 - Per-resource size on D3D11 is max(128 MiB, VRAM/4): about 320 MiB on a 1280 MiB GTX 570.
-  Larger single matrices need `chunked_gemm`.
+  `chunked_gemm` plans panels under that limit; the benchmark itself reports out-of-budget
+  rather than chunking automatically.
+- The tuning cache key has the activation but not whether a bias is added; tune with and
+  without bias into separate cache files if both matter.
+- `KernelSelector` returns cache entries without revalidating them; the benchmark and stress
+  commands revalidate the selected kernel before use, other callers must do the same.
 - Telemetry depends on `nvidia-smi`; on GeForce Fermi with driver 388.13 several fields may be
   reported as not supported and are then shown as unavailable.
 - The portable Vulkan backend has no device-loss recovery (it reports and stops).

@@ -225,6 +225,13 @@ public:
         pending_.erase(it);
     }
     void prepare_kernel(const KernelConfig& c) override { pipeline(c); }
+    void release_kernel(const KernelConfig& c) override {
+        auto it = pipes_.find(c.canonical());
+        if (it == pipes_.end()) return;
+        wait_idle();
+        vkDestroyPipeline(dev_, it->second, nullptr);
+        pipes_.erase(it);
+    }
     DispatchTiming gemm(const GemmArgs& g, const KernelConfig& cfg, const DispatchPolicy& p) override {
         const GemmShape s = g.shape;
         if (!s.m || !s.n || !s.k) throw std::runtime_error("GEMM dimensions must be positive");

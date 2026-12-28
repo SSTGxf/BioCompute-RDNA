@@ -28,7 +28,7 @@ param(
     [string]$Shapes = "",
     [switch]$CiSoftwareSmoke,
     [string]$AdapterName = "GTX 570",
-    [double]$PeakGflops = 1530.4,
+    [double]$PeakGflops = 1530.24,
     [string]$PeakSource = "GTX 570 Superclocked nominal: 480 cores x 2 FLOP x 1594 MHz shader (797 MHz core), as stated in the project scope",
     [int]$BudgetMiB = 1024
 )
@@ -46,7 +46,8 @@ function Step([string]$name, [string[]]$arguments) {
     Write-Host "=== $name ===" -ForegroundColor Cyan
     $log = Join-Path $out "$name.log"
     $t0 = Get-Date
-    & $exe @arguments 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log | Where-Object { -not $_.StartsWith("BCJSON ") } | Write-Host
+    # UTF-8 log (Tee-Object in PowerShell 5.1 would write UTF-16)
+    & $exe @arguments 2>&1 | ForEach-Object { $line = "$_"; Add-Content -Path $log -Value $line -Encoding UTF8; $line } | Where-Object { -not $_.StartsWith("BCJSON ") } | Write-Host
     $code = $LASTEXITCODE
     $secs = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
     $steps.Add([pscustomobject]@{ step = $name; exit_code = $code; seconds = $secs; log = "$name.log" })

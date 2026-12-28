@@ -117,6 +117,9 @@ public:
     virtual void readback_take(uint64_t ticket, void* dst, uint64_t bytes) = 0;
 
     virtual void prepare_kernel(const KernelConfig& cfg) = 0;  // compile/cache; throws KernelUnavailable
+    // Drops a compiled kernel (bytecode disk cache is kept). Used by the tuner so a sweep over
+    // hundreds of candidates does not keep every pipeline resident.
+    virtual void release_kernel(const KernelConfig&) {}
     virtual DispatchTiming gemm(const GemmArgs& args, const KernelConfig& cfg, const DispatchPolicy& p) = 0;
     virtual void synchronize() = 0;
 

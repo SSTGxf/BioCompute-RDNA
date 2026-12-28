@@ -240,6 +240,7 @@ public:
 
     // ---- kernels ----------------------------------------------------------------------
     void prepare_kernel(const KernelConfig& cfg) override { shader(cfg); }
+    void release_kernel(const KernelConfig& cfg) override { shaders_.erase(cfg.canonical()); }
 
     DispatchTiming gemm(const GemmArgs& g, const KernelConfig& cfg, const DispatchPolicy& p) override {
         const GemmShape s = g.shape;
@@ -253,7 +254,18 @@ public:
         const bool fuse = g.fused_epilogue;
         DispatchTiming t;
         const bool ts = p.timestamps;
-        if (ts) { ctx_->Begin(qDisjoint_.get()); ctx_->End(qStart_.get()); }
+        {
+            uint32_t gx, gy;
+            kernel_groups(cfg, s.n, 1, gx, gy);
+            if (gx > D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION) throw std::runtime_error("N too large for one dispatch row");
+        }
+        // Any exception below must not leave the disjoint query begun or inputs bound.
+        bool begun = false;
+        struct Cleanup {
+            Dx11Backend* self; bool* begun;
+            ~Cleanup() { self->unbind(); if (*begun) self->ctx_->End(self->qDisjoint_.get()); }
+        } cleanup{this, &begun};
+        if (ts) { ctx_->Begin(qDisjoint_.get()); begun = true; ctx_->End(qStart_.get()); }
 
         ctx_->CSSetShader(cs, nullptr, 0);
         bind(A, B, Bias, C);
@@ -267,9 +279,11 @@ public:
             set_params(s, uint32_t(r0), fuse ? g.act : Activation::None, fuse && g.has_bias);
             uint32_t gx, gy;
             kernel_groups(cfg, s.n, chunk, gx, gy);
-            if (gx > D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION) throw std::runtime_error("N too large for one dispatch row");
             ctx_->Dispatch(gx, gy, 1);
             ++t.dispatches;
+            // Submit each chunk separately: Fermi under WDDM is preempted only between DMA
+            // buffers, so batching chunks would put their sum under one TDR window.
+            if (r0 + rows < s.m) ctx_->Flush();
         }
         if (!fuse && (g.has_bias || g.act != Activation::None)) {
             ctx_->CSSetShader(biasAct(), nullptr, 0);
@@ -284,6 +298,7 @@ public:
         if (ts) {
             ctx_->End(qEnd_.get());
             ctx_->End(qDisjoint_.get());
+            begun = false;
             UINT64 a = 0, b = 0;
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
             wait(qDisjoint_.get(), &dj, sizeof dj);
@@ -307,6 +322,7 @@ public:
         reason = "device removed reason: " + removed_name(why);
         for (auto& s : staging_) s.busy = false;
         staging_.clear();
+        stagingBytes_ = 0;
         tickets_.clear();
         shaders_.clear();
         biasAct_.reset();
@@ -365,6 +381,11 @@ private:
             hr = D3D11CreateDevice(ad.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, levels, 2, D3D11_SDK_VERSION, dev_.put(), &level_, ctx_.put());
             if (hr == E_INVALIDARG)  // runtimes without 11_1
                 hr = D3D11CreateDevice(ad.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, levels + 1, 1, D3D11_SDK_VERSION, dev_.put(), &level_, ctx_.put());
+            if (hr == DXGI_ERROR_SDK_COMPONENT_MISSING && (flags & D3D11_CREATE_DEVICE_DEBUG)) {  // debug layer not installed
+                std::fprintf(stderr, "note: D3D11 debug layer unavailable; continuing without it\n");
+                flags &= ~UINT(D3D11_CREATE_DEVICE_DEBUG);
+                hr = D3D11CreateDevice(ad.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, levels + 1, 1, D3D11_SDK_VERSION, dev_.put(), &level_, ctx_.put());
+            }
             adapter3_.reset();
             ad->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(adapter3_.put()));
         }
@@ -452,6 +473,7 @@ private:
         for (auto& [k, v] : macros) key += "|" + k + "=" + v;
         const std::filesystem::path file = std::filesystem::path(cacheDir_) / (hex64(fnv1a64(key)) + ".cso");
         std::error_code ec;
+        if (purge_) std::filesystem::remove(file, ec);
         if (std::filesystem::is_regular_file(file, ec)) {
             std::ifstream in(file, std::ios::binary);
             std::vector<uint8_t> b((std::istreambuf_iterator<char>(in)), {});
@@ -486,7 +508,15 @@ private:
         if (!why.empty()) throw KernelUnavailable(key + ": " + why);
         auto code = bytecode(kernel_source_name(cfg), kernel_macros(cfg));
         Com<ID3D11ComputeShader> cs;
-        check(dev_->CreateComputeShader(code.data(), code.size(), nullptr, cs.put()), "CreateComputeShader");
+        HRESULT hr = dev_->CreateComputeShader(code.data(), code.size(), nullptr, cs.put());
+        if (hr == E_INVALIDARG) {  // corrupt or stale cached bytecode: drop it and compile again
+            purge_ = true;
+            code = bytecode(kernel_source_name(cfg), kernel_macros(cfg));
+            purge_ = false;
+            hr = dev_->CreateComputeShader(code.data(), code.size(), nullptr, cs.put());
+        }
+        if (is_removed(hr)) check(hr, "CreateComputeShader");
+        if (FAILED(hr)) throw KernelUnavailable(key + ": CreateComputeShader failed " + hr_hex(hr));
         return (shaders_[key] = cs).get();
     }
     ID3D11ComputeShader* biasAct() {
@@ -549,6 +579,7 @@ private:
     std::deque<Staging> staging_;
     std::map<uint64_t, size_t> tickets_;
     uint64_t ticket_ = 0, stagingBytes_ = 0, compiles_ = 0, cacheHits_ = 0;
+    bool purge_ = false;
 };
 
 }  // namespace

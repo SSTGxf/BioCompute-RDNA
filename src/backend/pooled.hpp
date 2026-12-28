@@ -11,7 +11,7 @@ public:
         if (!bytes) bytes = 4;
         RawBlock b = pool_->acquire(bytes, tag);
         BufferHandle h{next_++};
-        buffers_[h.id] = Entry{b, bytes, tag};
+        buffers_[h.id] = Entry{b, bytes, tag, generation_};
         return h;
     }
     void release(BufferHandle h) override {

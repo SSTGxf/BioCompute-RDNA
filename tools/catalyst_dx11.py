@@ -241,7 +241,9 @@ def plan(a):
     baseline = [exe] + common + ["--kernel", "F7"]
     cache = load_cache(a.cache)
     m, n, k = a.shape.split("x")
-    hits = [e for e in cache.values() if (e["m"], e["n"], e["k"]) == (m, n, k)]
+    hits = [e for e in cache.values() if (e["m"], e["n"], e["k"], e["act"], e["backend"]) == (m, n, k, a.act, a.backend)]
+    if len({(e["vendor"], e["device"], e["driver"]) for e in hits}) > 1:
+        raise SystemExit("cache has entries for several devices/drivers at %s; pass a per-device cache" % a.shape)
     if not hits:
         raise SystemExit("no cache entry for %s in %s" % (a.shape, a.cache))
     candidate = [exe] + common + ["--kernel", hits[0]["config"]]

@@ -6,7 +6,8 @@ Development milestones. Physical-GPU status is stated explicitly for each entry.
 
 Physical validation on the GTX 570 (or any GPU through Direct3D 11): **not yet run.** Verified
 offline (HLSL kernels executed via glslang SPIR-V on lavapipe, CPU reference backend, MinGW
-cross-compile, live loopback Trinity) and in CI (Direct3D 11 on WARP, labelled software).
+cross-compile, live loopback Trinity, all 819 standard tuning configurations executed) and in
+CI (Direct3D 11 on WARP, labelled software; this found and fixed a GELU NaN overflow).
 See [docs/DX11-FERMI-V01.md](docs/DX11-FERMI-V01.md).
 
 Added

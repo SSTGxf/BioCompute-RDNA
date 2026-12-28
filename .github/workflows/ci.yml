@@ -29,7 +29,7 @@ jobs:
         run: |
           export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
           ./build/biocompute_backend list
-          ./build/biocompute_backend compile --backend vulkan --allow-software --spirv-dir build/fermi_spv --level standard | grep -v '^BCJSON'
+          ./build/biocompute_backend compile --backend vulkan --allow-software --spirv-dir build/fermi_spv --level standard | { grep -v '^BCJSON' || true; }
           ./build/biocompute_backend bench --backend vulkan --allow-software --spirv-dir build/fermi_spv --suite smoke --out build/fermi-lavapipe
           cat build/fermi-lavapipe/benchmark.md
       - name: Benchmark evidence smoke (software Vulkan only)
