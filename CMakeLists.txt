@@ -2,6 +2,10 @@ cmake_minimum_required(VERSION 3.24)
 project(BioComputeRDNA VERSION 0.9.6 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# The Apex Vulkan runtime (everything up to the unified backend section) is unchanged and built
+# by default. OFF builds only the unified backend tools, e.g. a DX11-only build without the SDK.
+option(BIOCOMPUTE_APEX_VULKAN "Build the Apex Vulkan runtime, shaders and tests" ON)
+if(BIOCOMPUTE_APEX_VULKAN)
 find_package(Vulkan REQUIRED COMPONENTS glslc)
 add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/matmul.spv"
   COMMAND Vulkan::glslc -O "${CMAKE_CURRENT_SOURCE_DIR}/shaders/matmul.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/matmul.spv"
@@ -482,4 +486,120 @@ endif()
 if(Python3_Interpreter_FOUND)
   add_test(NAME apex_compiler COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_apex_compiler.py" "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(apex_compiler PROPERTIES TIMEOUT 900)
+endif()
+endif()  # BIOCOMPUTE_APEX_VULKAN
+
+# ---------------------------------------------------------------------------------------------
+# Unified compute backend layer and native DirectX 11 backend (Project Fermi, DX11 v0.1).
+# biocompute_backend has no link-time Vulkan dependency (the loader is opened at run time),
+# so the same executable runs on Fermi GPUs that have no Vulkan driver.
+option(BIOCOMPUTE_DX11 "Build the native Direct3D 11 backend (Windows)" ON)
+set(BC_HLSL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/shaders/dx11")
+set(BC_HLSL_FILES fermi_common.hlsli fermi_gemm_ref.hlsl fermi_gemm_tiled.hlsl fermi_gemm_rb.hlsl fermi_bias_act.hlsl)
+set(BC_HLSL_DEPS "")
+foreach(F ${BC_HLSL_FILES})
+  list(APPEND BC_HLSL_DEPS "${BC_HLSL_DIR}/${F}")
+endforeach()
+set(BC_GEN "${CMAKE_CURRENT_BINARY_DIR}/generated")
+add_custom_command(OUTPUT "${BC_GEN}/bc_hlsl_sources.inc"
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${BC_GEN}"
+  COMMAND ${CMAKE_COMMAND} "-DSRC_DIR=${BC_HLSL_DIR}" "-DOUT=${BC_GEN}/bc_hlsl_sources.inc" "-DFILES=${BC_HLSL_FILES}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedHlsl.cmake"
+  DEPENDS ${BC_HLSL_DEPS} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedHlsl.cmake" VERBATIM)
+add_library(biocompute_backend_core STATIC src/backend/registry.cpp src/backend/memory.cpp src/backend/kernels.cpp
+  src/backend/cpu_backend.cpp src/backend/vulkan_backend.cpp src/backend/dx11_backend.cpp "${BC_GEN}/bc_hlsl_sources.inc")
+target_include_directories(biocompute_backend_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" PRIVATE "${BC_GEN}")
+find_package(Threads REQUIRED)
+target_link_libraries(biocompute_backend_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+if(NOT Vulkan_INCLUDE_DIRS)
+  find_path(BC_VULKAN_HEADERS vulkan/vulkan.h HINTS "$ENV{VULKAN_SDK}/Include" "$ENV{VULKAN_SDK}/include")
+  if(BC_VULKAN_HEADERS)
+    set(Vulkan_INCLUDE_DIRS "${BC_VULKAN_HEADERS}")
+  endif()
+endif()
+if(Vulkan_INCLUDE_DIRS)
+  target_compile_definitions(biocompute_backend_core PUBLIC BC_HAVE_VULKAN=1)
+  target_include_directories(biocompute_backend_core PRIVATE ${Vulkan_INCLUDE_DIRS})
+  message(STATUS "Unified backend: Vulkan backend enabled (run-time loader)")
+endif()
+if(WIN32 AND BIOCOMPUTE_DX11)
+  target_compile_definitions(biocompute_backend_core PUBLIC BC_HAVE_DX11=1)
+  target_link_libraries(biocompute_backend_core PUBLIC d3d11 dxgi)
+  message(STATUS "Unified backend: native Direct3D 11 backend enabled")
+endif()
+if(MSVC)
+  target_compile_options(biocompute_backend_core PRIVATE /W3 /utf-8)
+endif()
+add_executable(biocompute_backend src/biocompute_backend.cpp)
+target_link_libraries(biocompute_backend PRIVATE biocompute_backend_core)
+add_executable(biocompute_backend_core_test tests/test_backend_core.cpp)
+target_link_libraries(biocompute_backend_core_test PRIVATE biocompute_backend_core)
+
+# SPIR-V of the same HLSL kernels for the portable Vulkan backend (glslang HLSL front end).
+find_program(BC_GLSLANG NAMES glslangValidator glslang HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
+set(BC_SPV_DIR "${CMAKE_CURRENT_BINARY_DIR}/fermi_spv")
+if(BC_GLSLANG)
+  set(BC_SPV_OUT "")
+  foreach(CFG "F0|fermi_gemm_ref.hlsl|" "tl_M8_N8_K8|fermi_gemm_tiled.hlsl|-DTILE_M=8;-DTILE_N=8;-DTILE_K=8"
+              "tl_M16_N16_K16|fermi_gemm_tiled.hlsl|-DTILE_M=16;-DTILE_N=16;-DTILE_K=16"
+              "tl_M8_N32_K16|fermi_gemm_tiled.hlsl|-DTILE_M=8;-DTILE_N=32;-DTILE_K=16"
+              "rb_BM64_BN64_BK16_TM4_TN4_V0_U0_D0_P1|fermi_gemm_rb.hlsl|-DBM=64;-DBN=64;-DBK=16;-DTM=4;-DTN=4;-DVEC=0;-DUNROLL=0;-DDBUF=0;-DPAD=1"
+              "rb_BM64_BN64_BK16_TM4_TN4_V1_U0_D0_P1|fermi_gemm_rb.hlsl|-DBM=64;-DBN=64;-DBK=16;-DTM=4;-DTN=4;-DVEC=1;-DUNROLL=0;-DDBUF=0;-DPAD=1"
+              "rb_BM64_BN64_BK16_TM4_TN4_V1_U1_D0_P1|fermi_gemm_rb.hlsl|-DBM=64;-DBN=64;-DBK=16;-DTM=4;-DTN=4;-DVEC=1;-DUNROLL=1;-DDBUF=0;-DPAD=1"
+              "rb_BM64_BN64_BK16_TM4_TN4_V1_U1_D1_P1|fermi_gemm_rb.hlsl|-DBM=64;-DBN=64;-DBK=16;-DTM=4;-DTN=4;-DVEC=1;-DUNROLL=1;-DDBUF=1;-DPAD=1"
+              "bias_act|fermi_bias_act.hlsl|")
+    string(REPLACE "|" ";" PARTS "${CFG}")
+    list(GET PARTS 0 SNAME)
+    list(GET PARTS 1 SSRC)
+    list(LENGTH PARTS PLEN)
+    set(SDEFS "")
+    if(PLEN GREATER 2)
+      list(SUBLIST PARTS 2 -1 SDEFS)
+    endif()
+    add_custom_command(OUTPUT "${BC_SPV_DIR}/${SNAME}.spv"
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${BC_SPV_DIR}"
+      COMMAND "${BC_GLSLANG}" -D -V -S comp -e main -DBC_VK=1 ${SDEFS} "${BC_HLSL_DIR}/${SSRC}" -o "${BC_SPV_DIR}/${SNAME}.spv"
+      DEPENDS ${BC_HLSL_DEPS} VERBATIM)
+    list(APPEND BC_SPV_OUT "${BC_SPV_DIR}/${SNAME}.spv")
+  endforeach()
+  add_custom_target(fermi_spirv ALL DEPENDS ${BC_SPV_OUT})
+  add_dependencies(biocompute_backend fermi_spirv)
+  message(STATUS "Unified backend: HLSL kernels compiled to SPIR-V with ${BC_GLSLANG}")
+endif()
+
+enable_testing()
+add_test(NAME backend_core_unit COMMAND biocompute_backend_core_test)
+add_test(NAME backend_cpu_validate COMMAND biocompute_backend validate --backend cpu --shapes 1x1x1,15x17x19,33x65x31,130x66x260 --kernels F0,F2,F7)
+add_test(NAME backend_cpu_memtest COMMAND biocompute_backend memtest --backend cpu)
+add_test(NAME backend_list COMMAND biocompute_backend list --json)
+add_test(NAME backend_rejects_software_by_default COMMAND biocompute_backend validate --backend vulkan --adapter llvmpipe --shapes 4x4x4)
+set_tests_properties(backend_rejects_software_by_default PROPERTIES WILL_FAIL TRUE)
+if(BC_GLSLANG AND Vulkan_INCLUDE_DIRS)
+  set(BC_VKARGS --backend vulkan --allow-software --spirv-dir "${BC_SPV_DIR}" --cache-dir "${CMAKE_CURRENT_BINARY_DIR}/bc-cache")
+  add_test(NAME backend_vulkan_validate_all_kernels COMMAND biocompute_backend validate ${BC_VKARGS})
+  add_test(NAME backend_vulkan_memtest COMMAND biocompute_backend memtest ${BC_VKARGS})
+  add_test(NAME backend_vulkan_bench_smoke COMMAND biocompute_backend bench ${BC_VKARGS} --suite smoke --warmup 1 --repeats 3
+    --out "${CMAKE_CURRENT_BINARY_DIR}/bench-smoke")
+  add_test(NAME backend_vulkan_candidate COMMAND biocompute_backend candidate ${BC_VKARGS}
+    --kernel rb_BM32_BN64_BK8_TM2_TN4_V1_U1_D1_P1 --shapes 97x131x67 --act relu --bias --warmup 0 --repeats 2)
+  add_test(NAME backend_vulkan_rejects_invalid_config COMMAND biocompute_backend candidate ${BC_VKARGS}
+    --kernel rb_BM128_BN128_BK32_TM8_TN8_V1_U1_D1_P1 --shapes 64x64x64)
+  set_tests_properties(backend_vulkan_rejects_invalid_config PROPERTIES WILL_FAIL TRUE)
+  add_test(NAME backend_vulkan_stress_short COMMAND biocompute_backend stress ${BC_VKARGS} --kernel F7 --shapes 96x96x96 --minutes 0.05 --validate-every 1)
+  set_tests_properties(backend_vulkan_validate_all_kernels backend_vulkan_bench_smoke backend_vulkan_stress_short PROPERTIES TIMEOUT 600)
+endif()
+if(WIN32 AND BIOCOMPUTE_DX11)
+  # GitHub-hosted Windows runners have no GPU: WARP, explicitly labelled software, exercises
+  # the real D3D11 code path (device, HLSL cs_5_0 compile, views, queries, staging, recovery
+  # paths). Physical GTX 570 results come only from the hardware launcher.
+  set(BC_DXARGS --backend dx11 --adapter warp --allow-software --cache-dir "${CMAKE_CURRENT_BINARY_DIR}/dx11-cache")
+  add_test(NAME backend_dx11_warp_validate_all_kernels COMMAND biocompute_backend validate ${BC_DXARGS})
+  add_test(NAME backend_dx11_warp_memtest COMMAND biocompute_backend memtest ${BC_DXARGS})
+  add_test(NAME backend_dx11_warp_bench_smoke COMMAND biocompute_backend bench ${BC_DXARGS} --suite smoke --warmup 1 --repeats 3
+    --out "${CMAKE_CURRENT_BINARY_DIR}/dx11-bench-smoke")
+  add_test(NAME backend_dx11_warp_tune_quick COMMAND biocompute_backend tune ${BC_DXARGS} --level quick --shapes 96x160x72
+    --repeats 3 --warmup 1 --tuning-cache "${CMAKE_CURRENT_BINARY_DIR}/dx11-kernel-cache.tsv")
+  add_test(NAME backend_dx11_refuses_warp_without_flag COMMAND biocompute_backend validate --backend dx11 --adapter warp --shapes 4x4x4)
+  set_tests_properties(backend_dx11_refuses_warp_without_flag PROPERTIES WILL_FAIL TRUE)
+  set_tests_properties(backend_dx11_warp_validate_all_kernels backend_dx11_warp_bench_smoke backend_dx11_warp_tune_quick PROPERTIES TIMEOUT 900)
 endif()
