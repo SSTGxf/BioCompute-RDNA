@@ -7,11 +7,19 @@
   <img src="https://img.shields.io/badge/ARCH-RDNA%201-22c55e?style=for-the-badge" alt="ARCH RDNA 1" />
 </p>
 
-**BioCompute v0.9.7.1 hardware-test candidate | Apex Tech V3.1 | Control Center V1 | Native Runtime API V1**
+**Apex Tech 4.1 Alpha 1 · [RX 6950 XT and dual-GPU test instructions](docs/APEX41.md)**
+
+Windows with Visual Studio C++, Vulkan SDK, CMake and Python installed:
+
+```powershell
+.\Test-Apex41.cmd --dual --steps 100
+```
+
+Omit `--dual` for a single RX 6950 XT. The paired test runs independent jobs on the RX 6950 XT and RX 6700 XT. Physical RDNA 2 validation is pending.
 
 Independent Vulkan compute and language-model training research, focused on the AMD Radeon RX 5700 XT (Navi 10 / RDNA 1). BioCompute combines a native transformer training runtime, a Windows desktop control center and reproducible GPU compute benchmarks. Its first model target is Sinclair from BioLLM.
 
-**Branch status: v0.9.7.1 Apex Tech V3.1 hardware-test candidate. V3.1 is verified on software Vulkan and with AMD's offline gfx1010 compiler only; it has not run on an RX 5700 XT.** See [V3.1 notes and one-command hardware test](docs/BIOCOMPUTE-V0971.md) and the [changelog](CHANGELOG.md). V3.1 is opt-in (`apex_v31=1`; FP16 with `mixed=1`); V3 and V2.2 remain as fallbacks. V3 notes: [BIOCOMPUTE-V097](docs/BIOCOMPUTE-V097.md). Previous: [V2.2 notes](docs/BIOCOMPUTE-V096.md). The RDNA4 profile remains on its existing V2.1 path. See [RDNA4 support](docs/BIOCOMPUTE-V0951-RDNA4.md). The optimized path is opt-in (`fast_path=1`); see [v0.9.5 engineering notes](docs/BIOCOMPUTE-V095-DEV.md) for current implementation and remaining gates. The historical v0.9.4.1 baseline is retained below. **Baseline release status: developer preview.** Small-model numerical validation and integration tests have passed on software Vulkan; v0.9.4 also has collaborator-reported physical RX 5700 XT regression and GEMM results. The operator-reported v0.9.4.1 full Sinclair 1,000-step RX 5700 XT run passed at about 977 tokens/s; v0.9.5 and initial v0.9.6 have operator-reported physical tests. Initial v0.9.6 stock-power 100-step result: 92/92 tests, 5907.16 end-to-end tokens/s, loss 7.00731. The final deep V2.2 candidate and RX 9070 XT profile still require physical validation. Only stock-clock/stock-power evidence counts toward release targets.
+**Previous release notes for V3.1** See [V3.1 notes and one-command hardware test](docs/BIOCOMPUTE-V0971.md) and the [changelog](CHANGELOG.md). V3.1 is opt-in (`apex_v31=1`; FP16 with `mixed=1`); V3 and V2.2 remain as fallbacks. V3 notes: [BIOCOMPUTE-V097](docs/BIOCOMPUTE-V097.md). Previous: [V2.2 notes](docs/BIOCOMPUTE-V096.md). The RDNA4 profile remains on its existing V2.1 path. See [RDNA4 support](docs/BIOCOMPUTE-V0951-RDNA4.md). The optimized path is opt-in (`fast_path=1`); see [v0.9.5 engineering notes](docs/BIOCOMPUTE-V095-DEV.md) for current implementation and remaining gates. The historical v0.9.4.1 baseline is retained below. **Baseline release status: developer preview.** Small-model numerical validation and integration tests have passed on software Vulkan; v0.9.4 also has collaborator-reported physical RX 5700 XT regression and GEMM results. The operator-reported v0.9.4.1 full Sinclair 1,000-step RX 5700 XT run passed at about 977 tokens/s; v0.9.5 and initial v0.9.6 have operator-reported physical tests. Initial v0.9.6 stock-power 100-step result: 92/92 tests, 5907.16 end-to-end tokens/s, loss 7.00731. The final deep V2.2 candidate and RX 9070 XT profile still require physical validation. Only stock-clock/stock-power evidence counts toward release targets.
 
 [Windows Control Center builds](https://github.com/SSTGxf/BioCompute-RDNA/actions/workflows/control-center.yml) · [Installation guide](docs/BIOCOMPUTE-V0941.md) · [Apex Tech V2](docs/APEX-TECH-V2.md) · [Validated CI run](https://github.com/SSTGxf/BioCompute-RDNA/actions/runs/49102715147)
 

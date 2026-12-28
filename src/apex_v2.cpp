@@ -6,7 +6,7 @@
 #include <sstream>
 struct NumericError:std::runtime_error{using std::runtime_error::runtime_error;};
 struct Options {
-    U accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; bool pooled=true,optimized=true,recompute=false,autotune=false,mixed=false,fastPath=false,profileGpu=false,fusedQkv=false,nativeHalf=false,rdna4=false,matrix=false,v22=false,asyncCheckpoint=false,deepV22=false,graphReplay=false,profileKernels=false,dynamicScale=false,apexV3=false,wholeStep=false,apexV31=false,f16Acc=false,matrixAuto=false;std::string profile; U matrixWave=32; uint64_t budget=0; std::string initial,stop,cache;
+    U v4=0,accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; bool pooled=true,optimized=true,recompute=false,autotune=false,mixed=false,fastPath=false,profileGpu=false,fusedQkv=false,nativeHalf=false,rdna4=false,matrix=false,v22=false,asyncCheckpoint=false,deepV22=false,graphReplay=false,profileKernels=false,dynamicScale=false,apexV3=false,wholeStep=false,apexV31=false,f16Acc=false,matrixAuto=false;std::string profile; U matrixWave=32; uint64_t budget=0; std::string initial,stop,cache;
 };
 struct Param {
     size_t w,next,g,state; U count; std::string name; size_t acc=0,accNext=0;
@@ -97,8 +97,9 @@ struct Runtime {
         if(!v3Active||!Engine::v3Aligned(m,n,k,flags))return options.optimized?1:0;
         auto tiles=[&](U bm,U bn){return uint64_t((m+bm-1)/bm)*((n+bn-1)/bn);};
         if(k>=2048&&tiles(64,64)<80&&v3ScratchBuf&&e.v3Scratch(5,m,n)<=v3ScratchElements)return 205;
-        if(tiles(128,128)>=40&&e.hasV3(3))return 203;
-        if(tiles(128,64)>=40&&e.hasV3(1))return 201;
+        const U goal=options.v4&&e.isNavi21XT()?80u:40u;
+        if(tiles(128,128)>=goal&&e.hasV3(3))return 203;
+        if(tiles(128,64)>=goal&&e.hasV3(1))return 201;
         if(tiles(64,64)>=20||!e.hasV3(4))return 200;
         return 204;
     }
@@ -158,6 +159,12 @@ struct Runtime {
     // FP16 kernel choice for V3.1 mixed precision (same tile heuristic as defaultKernel).
     U halfKernel(U m,U n,U k)const{
         (void)k;auto tiles=[&](U bm,U bn){return uint64_t((m+bm-1)/bm)*((n+bn-1)/bn);};
+        // N21 candidates based on the collaborator's GEMM measurements.
+        // Config IDs are paired by tile, even = FP32 sums and odd = packed sums.
+        if(options.v4&&e.isNavi21XT()){
+            if(options.f16Acc)return 5;
+            return tiles(128,64)>=80?2:4;
+        }
         U size=tiles(128,128)>=40?0:tiles(128,64)>=40?1:2;return size*2+(options.f16Acc?1:0);
     }
     void mm(size_t a,size_t b,size_t c,U m,U n,U k,U flags=0,size_t bias=0,bool sync=true){
@@ -287,6 +294,13 @@ struct Runtime {
         }
         if(!options.profile.empty())e.allowVariantSubgroups();
         e.setPipelineCachePath(options.cache);e.init(device,dir,std::max<uint64_t>(uint64_t(largest)*8,8192),true,options.matrix?options.matrixWave:v31MatrixWave,options.matrix||v31MatrixWave,0,16,options.fastPath,options.graphReplay,options.deepV22);
+        if(options.v4){
+            // Keep the 1 GiB snapshot cap. Use streaming writes for larger models.
+            const uint64_t params=uint64_t(D)*(V+T+2ull+uint64_t(L)*(12ull*D+13));
+            if(params>uint64_t(1<<30)/12)options.asyncCheckpoint=false;
+            std::cout<<"v41_target="<<(e.isNavi21XT()?"n21":"portable")
+                     <<" v41_async="<<options.asyncCheckpoint<<std::endl;
+        }
         if(options.rdna4)req(e.isRDNA4Target(),"RDNA4 RX 9070 XT profile requires the matching AMD adapter");
         std::cout<<"rdna4_profile="<<options.rdna4<<" local_heap_bytes="<<e.localHeapBytes()<<"\n";
         e.loadExtra(dir,132,"apex_v2_gemm.spv");e.loadExtra(dir,133,"apex_v2_ops.spv");e.loadExtra(dir,134,"apex_v2_attention.spv");e.loadExtra(dir,135,"apex_v2_vector.spv");if(options.fastPath){e.loadExtra(dir,137,"apex_v21_attention.spv");e.loadExtra(dir,138,"apex_v21_gemm64.spv");e.loadExtra(dir,141,"apex_v21_attention_value.spv");}if(options.mixed){e.loadExtra(dir,136,"apex_v2_half.spv");if(options.nativeHalf&&e.hasNativeHalf()){e.loadExtra(dir,140,"apex_v21_native_half.spv");nativeHalfActive=true;}}if(options.fusedQkv)e.loadExtra(dir,139,"apex_v21_qkv_split.spv");
@@ -520,10 +534,16 @@ struct Runtime {
                 const char* raw=static_cast<const char*>(snapshotBytes);for(size_t i=0;i<count;++i){float v;std::memcpy(&v,raw+i*4,4);req(std::isfinite(v),"Nonfinite checkpoint snapshot");}
                 req(!std::filesystem::exists(path)&&!std::filesystem::exists(temp),"Checkpoint path occupied");
                 std::ofstream f(temp,std::ios::binary);req(bool(f),"Checkpoint open");
+                // Overlap the compatible sequential FNV digest with disk I/O.
+                // Both readers finish before the immutable stage can be recycled.
+                auto calculate=[&](){uint64_t h=fnvBytes(14695981039346656037ull,header.data(),header.size()*4);h=fnvBytes(h,&dataKey,8);h=fnvBytes(h,raw,count*4);if(header[1]==2)h=fnvBytes(h,trailer.data(),trailer.size()*4);return h;};
+                std::future<uint64_t> digest;
+                if(options.v4)digest=std::async(std::launch::async,calculate);
+                uint64_t h;
                 f.write(reinterpret_cast<const char*>(header.data()),header.size()*4);f.write(reinterpret_cast<const char*>(&dataKey),8);
                 f.write(raw,std::streamsize(count*4));if(header[1]==2)f.write(reinterpret_cast<const char*>(trailer.data()),trailer.size()*4);
                 f.close();req(bool(f),"Checkpoint write/close");req(!std::filesystem::exists(path),"Checkpoint target occupied");
-                uint64_t h=fnvBytes(14695981039346656037ull,header.data(),header.size()*4);h=fnvBytes(h,&dataKey,8);h=fnvBytes(h,raw,count*4);if(header[1]==2)h=fnvBytes(h,trailer.data(),trailer.size()*4);
+                if(digest.valid())h=digest.get();else h=calculate();
                 std::filesystem::rename(temp,path);writeChecksum(path,h);
                 return std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
             });
@@ -547,7 +567,7 @@ struct Runtime {
     // Apex Guard checkpoint integrity: FNV-1a 64 of every byte, in a sidecar so the V1/V2
     // checkpoint format is unchanged. Verified on restore when the sidecar exists.
     static uint64_t fnvBytes(uint64_t h,const void* data,size_t n){auto p=static_cast<const unsigned char*>(data);for(size_t i=0;i<n;++i){h^=p[i];h*=1099511628211ull;}return h;}
-    static void writeChecksum(const std::filesystem::path& path,uint64_t h){auto side=path;side+=".fnv1a64";std::ofstream o(side,std::ios::trunc);o<<std::hex<<h<<"\n";}
+    static void writeChecksum(const std::filesystem::path& path,uint64_t h){auto side=path;side+=".fnv1a64";std::ofstream o(side,std::ios::trunc);o<<std::hex<<h<<"\n";o.close();req(bool(o),"Checkpoint checksum write failed");}
     static void verifyChecksum(const std::filesystem::path& path){
         auto side=path;side+=".fnv1a64";if(!std::filesystem::exists(side)){std::cout<<"checkpoint_integrity=unverified_no_sidecar\n";return;}
         std::ifstream s(side);uint64_t want=0;s>>std::hex>>want;req(bool(s),"Checkpoint checksum sidecar unreadable");
@@ -592,7 +612,19 @@ static Options readOptions(const char* path){
     Options o;std::ifstream f(path);req(bool(f),"Options open");std::string line;std::map<std::string,bool> seen;
     while(std::getline(f,line)){if(line.empty()||line[0]=='#')continue;auto at=line.find('=');req(at!=std::string::npos,"Options syntax");auto k=line.substr(0,at),v=line.substr(at+1);req(!seen[k],"Duplicate option");seen[k]=true;
         auto u=[&](U max){return parse(v.c_str(),max);};auto fl=[&](){size_t end=0;float x=std::stof(v,&end);req(end==v.size()&&std::isfinite(x),"Invalid option number");return x;};
-        if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="fast_path")o.fastPath=u(1);else if(k=="profile_gpu")o.profileGpu=u(1);else if(k=="fused_qkv")o.fusedQkv=u(1);else if(k=="native_half")o.nativeHalf=u(1);else if(k=="rdna4")o.rdna4=u(1);else if(k=="matrix")o.matrix=u(1);else if(k=="matrix_wave")o.matrixWave=u(64);else if(k=="v22")o.v22=u(1);else if(k=="async_checkpoint")o.asyncCheckpoint=u(1);else if(k=="deep_v22")o.deepV22=u(1);else if(k=="graph_replay")o.graphReplay=u(1);else if(k=="profile_kernels")o.profileKernels=u(1);else if(k=="dynamic_scale")o.dynamicScale=u(1);else if(k=="apex_v3")o.apexV3=u(1);else if(k=="whole_step")o.wholeStep=u(1);else if(k=="apex_v31")o.apexV31=u(1);else if(k=="f16_accumulate")o.f16Acc=u(1);else if(k=="matrix_auto")o.matrixAuto=u(1);else if(k=="kernel_profile")o.profile=v;else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else if(k=="cache_file")o.cache=v;else throw std::runtime_error("Unknown option: "+k);
+        if(k=="apex_v4")o.v4=u(3);else if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="fast_path")o.fastPath=u(1);else if(k=="profile_gpu")o.profileGpu=u(1);else if(k=="fused_qkv")o.fusedQkv=u(1);else if(k=="native_half")o.nativeHalf=u(1);else if(k=="rdna4")o.rdna4=u(1);else if(k=="matrix")o.matrix=u(1);else if(k=="matrix_wave")o.matrixWave=u(64);else if(k=="v22")o.v22=u(1);else if(k=="async_checkpoint")o.asyncCheckpoint=u(1);else if(k=="deep_v22")o.deepV22=u(1);else if(k=="graph_replay")o.graphReplay=u(1);else if(k=="profile_kernels")o.profileKernels=u(1);else if(k=="dynamic_scale")o.dynamicScale=u(1);else if(k=="apex_v3")o.apexV3=u(1);else if(k=="whole_step")o.wholeStep=u(1);else if(k=="apex_v31")o.apexV31=u(1);else if(k=="f16_accumulate")o.f16Acc=u(1);else if(k=="matrix_auto")o.matrixAuto=u(1);else if(k=="kernel_profile")o.profile=v;else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else if(k=="cache_file")o.cache=v;else throw std::runtime_error("Unknown option: "+k);
+    }
+    // V4 owns the execution flags. 1: replay FP32, 2: half inputs, 3: packed partial sums.
+    if(o.v4){
+        req(!o.rdna4&&!o.matrix&&!o.nativeHalf&&!o.matrixAuto&&
+            !o.recompute&&!o.profileGpu&&!o.profileKernels&&!o.autotune&&o.profile.empty(),
+            "V4 requires dedicated execution settings");
+        o.fastPath=o.fusedQkv=o.v22=o.deepV22=o.apexV31=o.asyncCheckpoint=true;
+        o.mixed=o.dynamicScale=o.v4>1;
+        o.f16Acc=o.v4==3;
+        o.apexV3=o.graphReplay=o.v4==1;
+        o.wholeStep=o.graphReplay&&o.accumulation==1;
+        std::cout<<"apex_version=4.1.0-alpha1 apex_v4="<<o.v4<<" packed_partial="<<o.f16Acc<<std::endl;
     }
     // Apex V3.1: FP32 runs use the V3 kernels; mixed runs use the V3.1 FP16 kernels.
     if(o.apexV31&&!o.mixed)o.apexV3=true;
@@ -605,7 +637,7 @@ int main(int argc,char** argv){try{
     bool generateMode=argc==17&&std::string(argv[12])=="--generate";
     bool dataMode=(argc==16||argc==17)&&std::string(argv[12])=="--corpus";
     req(argc==12||argc==14||dataMode||generateMode,"Usage: biocompute_apex_v2 B T D heads layers vocab steps shader_dir device dropout lr [weights.bin evidence.bin | --corpus train.u32 val.u32 checkpoint.bin [resume.bin]]");
-    U B=parse(argv[1],8),T=parse(argv[2],128),D=parse(argv[3],640),A=parse(argv[4],32),L=parse(argv[5],10),V=parse(argv[6],8000),steps=parse(argv[7],100000),device=parse(argv[9],1024);
+    U B=parse(argv[1],8),T=parse(argv[2],128),D=parse(argv[3],opt.v4?1024:640),A=parse(argv[4],32),L=parse(argv[5],opt.v4?11:10),V=parse(argv[6],8000),steps=parse(argv[7],100000),device=parse(argv[9],1024);
     size_t end=0;float dropout=std::stof(argv[10],&end);req(end==std::strlen(argv[10]),"Invalid dropout");float lr=std::stof(argv[11],&end);req(end==std::strlen(argv[11]),"Invalid LR");
     req(steps&&B&&T&&D&&A&&L&&V&&opt.minLR<=lr,"Positive config required");req(opt.accumulation==1||dataMode,"Accumulation requires corpus mode");req(!opt.dynamicScale||dataMode,"Dynamic scaling requires corpus mode");
     uint64_t dataKey=14695981039346656037ull;std::vector<U> train,val;
@@ -629,7 +661,7 @@ int main(int argc,char** argv){try{
     const auto initialSubmissions=r.e.submissionCount();const auto initialSyncMs=r.e.submissionWallMs();
     double fusedSeconds=0,batchSeconds=0,forwardSeconds=0,backwardSeconds=0,lossSeconds=0,optimizerSeconds=0,checkpointSeconds=0,validationSeconds=0,finalForwardSeconds=0;
     auto charge=[](double& dst,Clock::time_point t){dst+=std::chrono::duration<double>(Clock::now()-t).count();};
-    std::cout<<"fast_path="<<opt.fastPath<<" grouped_layers="<<r.batchLayers()<<" apex_v22="<<opt.v22<<" apex_v3="<<r.v3Active<<" whole_step="<<opt.wholeStep<<" v22_gemm_candidates="<<r.v22Gemm<<" async_checkpoint="<<opt.asyncCheckpoint<<" deep_v22="<<opt.deepV22<<" graph_replay="<<opt.graphReplay<<"\n";
+    std::cout<<"fast_path="<<opt.fastPath<<" grouped_layers="<<r.batchLayers()<<" apex_v22="<<opt.v22<<" apex_v3="<<r.v3Active<<" whole_step="<<opt.wholeStep<<" v22_gemm_candidates="<<r.v22Gemm<<" async_checkpoint="<<r.options.asyncCheckpoint<<" deep_v22="<<opt.deepV22<<" graph_replay="<<opt.graphReplay<<"\n";
     U completed=startStep;
     for(U step=startStep;step<steps;++step){
         r.checkWriter(false);
@@ -676,6 +708,12 @@ int main(int argc,char** argv){try{
     const double totalSeconds=std::chrono::duration<double>(Clock::now()-start).count();
     std::cout<<"training_wall_seconds_including_validation="<<totalSeconds<<" end_to_end_tokens_per_second="<<trainedTokens/std::max(.000001,totalSeconds)<<"\n";
     std::cout<<"profile_batch_s="<<batchSeconds<<" profile_forward_s="<<forwardSeconds<<" profile_backward_s="<<backwardSeconds<<" profile_loss_s="<<lossSeconds<<" profile_optimizer_s="<<optimizerSeconds<<" profile_checkpoint_s="<<checkpointSeconds<<" profile_validation_s="<<validationSeconds<<" profile_final_forward_s="<<finalForwardSeconds<<" profile_sync_submissions="<<r.e.submissionCount()-initialSubmissions<<" profile_sync_wall_ms="<<r.e.submissionWallMs()-initialSyncMs<<" profile_gpu_samples="<<r.e.gpuSampleCount()<<" profile_gpu_ms="<<r.e.gpuElapsedMs()<<" descriptor_hits="<<r.e.descriptorHitCount()<<" descriptor_allocations="<<r.e.descriptorAllocationCount()<<" matrix_calls="<<r.matrixCalls<<" matrix_shape_fallbacks="<<r.matrixFallbacks<<" qkv_backward_calls="<<r.qkvBackwardCalls<<" async_snapshots="<<r.asyncSnapshots<<" checkpoint_snapshot_s="<<r.checkpointSnapshotSeconds<<" checkpoint_disk_s="<<r.checkpointDiskSeconds<<" checkpoint_wait_s="<<r.checkpointWaitSeconds<<" graph_records="<<r.e.graphRecordCount()<<" graph_replays="<<r.e.graphReplayCount()<<" activation_aliases="<<r.activationAliases<<" direct_snapshots="<<r.directSnapshots<<" small_uploads="<<r.e.smallUploadCount()<<" loss_scale="<<r.lossScale<<" loss_scale_retries="<<r.scaleRetries<<" apex_v3_calls="<<r.v3Calls<<" fused_steps="<<r.fusedSteps<<" profile_fused_step_s="<<fusedSeconds<<" v31_fp16_calls="<<r.v31HalfCalls<<" profile_kernel_calls="<<r.profileCalls<<" barriers_elided="<<r.barriersElided<<" vram_process_usage_peak_bytes="<<(r.vramPeak>=0?std::to_string(r.vramPeak):std::string("unavailable"))<<"\n";
+    if(opt.v4){
+        const double active=batchSeconds+forwardSeconds+backwardSeconds+lossSeconds+optimizerSeconds+fusedSeconds;
+        std::cout<<"v4_active_s="<<active<<" v4_active_tps="<<trainedTokens/std::max(1e-6,active)
+                 <<" v4_train_tps="<<trainedTokens/std::max(1e-6,trainSeconds)
+                 <<" v4_effective_precision="<<(r.options.mixed?(opt.f16Acc?"packed16":"mixed32"):"fp32")<<"\n";
+    }
     r.e.kernelReport();r.e.memoryReport();
     // One machine-readable record for Catalyst's application-metric protocol.
     std::cout<<"CATALYST_METRICS {\"end_to_end_tokens_per_second\":"<<trainedTokens/std::max(.000001,totalSeconds)<<",\"training_tokens\":"<<trainedTokens<<",\"training_wall_seconds\":"<<trainSeconds<<"}\n";

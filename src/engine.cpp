@@ -119,7 +119,7 @@ public:
         props2.pNext=&subgroup;subgroup.pNext=&ids;vkGetPhysicalDeviceProperties2(phys,&props2);
         auto hex=[](const uint8_t* p){std::ostringstream out;out<<std::hex<<std::setfill('0');for(U i=0;i<VK_UUID_SIZE;++i)out<<std::setw(2)<<U(p[i]);return out.str();};
         std::string name=prop.deviceName;
-        const char* family=prop.vendorID==0x1002&&name.find("9070 XT")!=std::string::npos?"rdna4_rx9070xt":
+        const char* family=isNavi21XT()?"rdna2_rx6950xt":prop.vendorID==0x1002&&name.find("9070 XT")!=std::string::npos?"rdna4_rx9070xt":
             prop.vendorID==0x1002&&name.find("5700 XT")!=std::string::npos?"rdna1_rx5700xt":"generic";
         std::cout<<"gpu_profile="<<family<<" device_uuid="<<hex(ids.deviceUUID)<<" driver_uuid="<<hex(ids.driverUUID)
                  <<" negotiated_api="<<api<<" queue_family="<<q<<" max_storage_bytes="<<l.maxStorageBufferRange<<"\n";
@@ -694,6 +694,9 @@ public:
     }
     void zero(size_t id){vkCmdFillBuffer(cmd,bufs.at(id).b,0,VK_WHOLE_SIZE,0);}
     bool hasNativeHalf()const{return nativeHalf;}
+    bool isNavi21XT()const{
+        return prop.vendorID==0x1002 && std::string(prop.deviceName).find("RX 6950 XT")!=std::string::npos;
+    }
     bool isRDNA4Target()const{return prop.vendorID==0x1002&&std::string(prop.deviceName).find("9070 XT")!=std::string::npos;}
     uint64_t localHeapBytes()const{uint64_t total=0;for(U i=0;i<mem.memoryHeapCount;++i)if(mem.memoryHeaps[i].flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)total+=mem.memoryHeaps[i].size;return total;}
     void memoryReport(){size_t pooled=0;for(auto& b:bufs)if(b.pooled)++pooled;
