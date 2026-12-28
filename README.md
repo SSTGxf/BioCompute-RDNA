@@ -1,5 +1,9 @@
 # BioCompute-RDNA
 
+**Apex 4.3 Supernova development branch** · [Windows test commands and limitations](docs/SUPERNOVA.md)
+
+Run `Test-Supernova.cmd --cpu`, then `Test-Supernova.cmd --quick`. Open the restored classic Control Center with `Test-Supernova.cmd --ui`. The Phoenix instructions below remain available for comparison.
+
 <p align="center">
   <img src="https://img.shields.io/badge/TYPE-Training-17b8a6?style=for-the-badge" alt="TYPE Training" />
   <img src="https://img.shields.io/badge/GPU-RX%205700%20XT-64748b?style=for-the-badge" alt="GPU RX 5700 XT" />

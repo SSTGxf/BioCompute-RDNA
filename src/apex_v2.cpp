@@ -5,8 +5,11 @@
 #include <set>
 #include <sstream>
 #include "phoenix_checkpoint.hpp"
+#include "zero_optimizer.hpp"
 struct NumericError:std::runtime_error{using std::runtime_error::runtime_error;};
 struct Options {
+    U v43=0,zeroThreads=1,peer=UINT32_MAX;
+    bool replayAttention=false,zeroAdam=false,zeroVector=true,v6=false;
     U v4=0,accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; U v42=0,phoenixSelect=1,phoenixBudgetMs=0,scaleInit=128,scaleInterval=128,scaleMax=32768,checkpointKeep=0,checkpointChunkMiB=64;bool checkpointCached=true,phoenixGraph=true,phoenixExperimental=false,phoenixMetrics=false,checkpointV3=false;std::string phoenixArch="auto",phoenixKernel,checkpointSnapshot="auto";
     bool pooled=true,optimized=true,recompute=false,autotune=false,mixed=false,fastPath=false,profileGpu=false,fusedQkv=false,nativeHalf=false,rdna4=false,matrix=false,v22=false,asyncCheckpoint=false,deepV22=false,graphReplay=false,profileKernels=false,dynamicScale=false,apexV3=false,wholeStep=false,apexV31=false,f16Acc=false,matrixAuto=false;std::string profile; U matrixWave=32; uint64_t budget=0; std::string initial,stop,cache;
 };
@@ -18,6 +21,11 @@ struct Layer {
     size_t x,n1,a1,Q,K,V,P,PD,C,R,n2,a2,Z,H,out;
 };
 struct Runtime {
+    Vec batchX,batchY;
+    uint64_t groupedInputs=0;
+    std::unique_ptr<zero::Optimizer> cpu;
+    std::vector<Vec> moments;
+    uint64_t hostStateBytes=0,optimizerTransferBytes=0;
     Engine e; U B,T,D,A,L,V,R,H,P; float drop,lr; size_t dummy,halfA=0,halfB=0,qkvWeight=0,qkvOutput=0,matrixScratch=0,stepControl=0,splitScratch=0;bool nativeHalfActive=false,matrixActive=false;uint64_t matrixCalls=0,matrixFallbacks=0,qkvBackwardCalls=0;bool v22Gemm=false,v22Ping=false;U splitElements=0;U v3Count=0;bool v3Active=false;size_t v3ScratchBuf=0,optControl=0;uint64_t v3ScratchElements=0,v3Calls=0,fusedSteps=0,v31HalfCalls=0,profileCalls=0,barriersElided=0;bool v31Half=false,v31Matrix=false,pendingUnsynced=false;U v31MatrixWave=0;int64_t vramPeak=-1;std::set<std::array<U,5>> reportedKernels;std::future<double> checkpointWriter;double checkpointDiskSeconds=0,checkpointSnapshotSeconds=0,checkpointWaitSeconds=0;uint64_t asyncSnapshots=0,activationAliases=0,directSnapshots=0,scaleRetries=0;size_t directStage=0;bool directStageAttempted=false;float lossScale=1;U scaleGood=0;
     // Apex V4.2 Phoenix state.
     bool v42=false,phoenixGraphActive=false,phoenixStateReady=false;U v5Loaded=0;int phoenixForced=-1;
@@ -33,7 +41,8 @@ struct Runtime {
     std::mt19937 rng{42};
     size_t tensor(size_t n){return e.floats(n);}
     size_t weight(const std::string& name,U n,bool ones=false,bool zero=false){
-        Param p{tensor(n),tensor(n),tensor(n),tensor(size_t(n)*2),n,name};
+        Param p{tensor(n),tensor(n),tensor(n),cpu?SIZE_MAX:tensor(size_t(n)*2),n,name};
+        if(cpu){moments.emplace_back(size_t(n)*2,0.f);hostStateBytes+=uint64_t(n)*8;}
         Vec data(n,ones?1.f:0.f);
         if(!ones&&!zero){std::normal_distribution<float> dist(0,.02f);for(auto& x:data)x=dist(rng);}
         e.upload(p.w,data);if(options.accumulation>1){p.acc=tensor(n);p.accNext=tensor(n);}params.push_back(p);if(options.fastPath&&options.mixed&&n>=D*D){size_t id=tensor((size_t(n)+1)/2);weightBuffers[p.w]=id;weightBuffers[p.next]=id;}return params.size()-1;
@@ -215,7 +224,7 @@ struct Runtime {
     void phoenixLoadCache(){
         if(options.cache.empty()||!v42||!options.mixed)return;
         uint64_t hash=14695981039346656037ull;
-        for(U i=0;i<Engine::kV5Configs;++i){auto path=shaderDir/Engine::v5Shape(i).name;std::ifstream in(path,std::ios::binary);if(!in)continue;char buf[8192];while(in.read(buf,sizeof(buf))||in.gcount())for(std::streamsize j=0;j<in.gcount();++j){hash^=static_cast<unsigned char>(buf[j]);hash*=1099511628211ull;}}
+        for(U i=0;i<Engine::kV5Configs;++i){auto path=(options.v6?shaderDir/"v6":shaderDir)/Engine::v5Shape(i).name;std::ifstream in(path,std::ios::binary);if(!in)continue;char buf[8192];while(in.read(buf,sizeof(buf))||in.gcount())for(std::streamsize j=0;j<in.gcount();++j){hash^=static_cast<unsigned char>(buf[j]);hash*=1099511628211ull;}}
         std::ostringstream id;id<<"phoenix-select-1|"<<e.tuningIdentity()<<"|"<<e.driverIdentity()<<"|arch="<<e.phoenixArch().key<<"|shaders="<<std::hex<<hash<<std::dec<<"|precision="<<(options.f16Acc?"packed16":"mixed32")<<"|select="<<options.phoenixSelect<<"|experimental="<<options.phoenixExperimental;
         phoenixIdentity=id.str();
         std::ifstream in(options.cache+".phoenix");std::string header;
@@ -422,6 +431,7 @@ struct Runtime {
         else{mask(ddp,dp,P,s);att(5,x.P,dp,ds);}
     }
     void init(const std::filesystem::path& dir,U device,U b,U t,U d,U heads,U layersN,U vocab,float dropout,float rate){
+        if(options.zeroAdam)cpu.reset(new zero::Optimizer(options.zeroThreads,options.zeroVector));
         shaderDir=dir;lossScale=options.dynamicScale?float(options.scaleInit):1.f;B=b;T=t;D=d;A=heads;L=layersN;V=vocab;R=B*T;H=4*D;P=B*A*T*T;drop=dropout;lr=baseLR=rate;
         req(B&&T&&D&&A&&L&&V&&D%A==0&&R<=1024&&V>=2&&drop>=0&&drop<.5&&lr>0&&lr<=.1,"Invalid native shape/config");
         U largest=std::max({V*D,H*D,R*V,R*H,P});
@@ -438,7 +448,7 @@ struct Runtime {
             const auto& pr=e.phoenixArch();
             if(!options.budget){uint64_t mib=pr.budgetMiB?pr.budgetMiB:uint64_t(double(e.localHeapBytes())*0.85)>>20;if(mib)options.budget=mib<<20;}
             if(options.mixed&&!e.hasNativeHalf()){std::cout<<"phoenix_fp16=unavailable reason=shaderFloat16_not_exposed\n";precisionFallback("capability_shaderFloat16");}
-            std::cout<<"v42_target="<<pr.key<<" v42_budget_mib="<<(options.budget>>20)<<" v42_checkpoint=v3 v42_phoenix_select="<<options.phoenixSelect<<" v42_phoenix_graph="<<(options.mixed&&phoenixHalfGraph)<<std::endl;
+            std::cout<<"v42_target="<<pr.key<<" v42_budget_mib="<<(options.budget>>20)<<" v42_checkpoint="<<(options.checkpointV3?"v3":"standard")<<" v42_phoenix_select="<<options.phoenixSelect<<" v42_phoenix_graph="<<(options.mixed&&phoenixHalfGraph)<<std::endl;
         }
         if(options.v4){
             // Keep the 1 GiB snapshot cap. Use streaming writes for larger models.
@@ -462,7 +472,8 @@ struct Runtime {
             if(v31MatrixWave){v31Matrix=e.loadVariant(dir/("apex_v31_matrix_w"+std::to_string(v31MatrixWave)+".spv"),170,v31MatrixWave);if(v31Matrix&&!matrixScratch)matrixScratch=tensor(largest);}
             std::cout<<"apex_v31_fp16="<<v31Half<<" f16_accumulate="<<options.f16Acc<<" v31_matrix="<<v31Matrix<<"\n";
             if(v42){
-                v5Loaded=e.loadV5Half(dir,options.phoenixExperimental||options.phoenixSelect>=3);
+                v5Loaded=e.loadV5Half(options.v6?dir/"v6":dir,options.phoenixExperimental||options.phoenixSelect>=3,options.v6);
+                if(options.v6)req(v5Loaded>0,"No launchable V6 shader; rebuild or use gemm_v6=0");
                 if(!options.phoenixKernel.empty()){phoenixForced=Engine::v5Find(options.phoenixKernel+".spv");
                     req(phoenixForced>=0&&e.hasV5(U(phoenixForced))&&(Engine::v5Shape(U(phoenixForced)).fold>0)==options.f16Acc,"phoenix_kernel must name a loaded V5 kernel of the active accumulation precision");}
                 std::cout<<"phoenix_v5_loaded="<<v5Loaded<<" phoenix_v5_table="<<Engine::kV5Configs<<" phoenix_forced="<<(phoenixForced>=0?stem(Engine::v5Shape(U(phoenixForced)).name):std::string("none"))<<"\n";
@@ -500,7 +511,10 @@ struct Runtime {
                 const auto& a=layers[0];x.n1=a.n1;x.a1=a.a1;x.Q=a.Q;x.K=a.K;x.V=a.V;x.P=a.P;x.PD=a.PD;x.C=a.C;x.R=a.R;x.n2=a.n2;x.a2=a.a2;x.Z=a.Z;x.H=a.H;x.out=a.out;
             }else{
                 x.n1=tensor(R*D);x.a1=tensor(R*D);x.Q=tensor(R*D);x.K=tensor(R*D);x.V=tensor(R*D);
-                x.P=tensor(P);x.PD=tensor(P);x.C=tensor(R*D);x.R=tensor(R*D);x.n2=tensor(R*D);x.a2=tensor(R*D);
+                if(options.replayAttention&&i){
+                    x.P=layers[0].P;x.PD=layers[0].PD;activationAliases+=2;
+                }else{x.P=tensor(P);x.PD=tensor(P);}
+                x.C=tensor(R*D);x.R=tensor(R*D);x.n2=tensor(R*D);x.a2=tensor(R*D);
                 x.Z=tensor(R*H);x.H=tensor(R*H);x.out=tensor(R*D);
             }layers.push_back(x);
         }
@@ -513,7 +527,8 @@ struct Runtime {
         dhead=tensor(V*D);dembed=options.deepV22?dummy:tensor(V*D);
         for(const auto& p:params)normPartialCount+=normGroups(p);
         norms=tensor(options.fastPath?normPartialCount:params.size());clip=tensor(1);scaled=options.fastPath?dummy:tensor(size_t(largest)+4);
-        e.begin();for(auto& p:params)e.zero(p.state);e.barrier();e.submit();
+        if(!cpu){e.begin();for(auto& p:params)e.zero(p.state);e.barrier();e.submit();}
+        else std::cout<<"zero_backend="<<cpu->backend()<<" zero_threads="<<options.zeroThreads<<" fabric_host_state_bytes="<<hostStateBytes<<"\n";
         uint64_t count=0;for(auto& p:params)count+=p.count;
         std::cout<<"native_v2=1 parameters="<<count<<" layers="<<L<<" heads="<<A<<" width="<<D<<" batch="<<B<<" context="<<T<<" vocab="<<V<<" dropout="<<drop<<"\n";
     }
@@ -590,7 +605,10 @@ struct Runtime {
         if(!phoenixStateReady){Vec init(16,0.f);init[8]=lossScale;init[9]=float(scaleGood);init[13]=float(options.scaleInterval);init[14]=float(options.scaleMax);e.upload(optControl,init);phoenixStateReady=true;}
         lr=scheduled(step);Vec hc{lr,options.decay,float(step),options.clip};
         Vec stepCtl{float(serial),drop};
-        e.uploadSmallAsync({{hostCtl,&hc},{stepControl,&stepCtl}});
+        if(!batchX.empty()){
+            e.uploadSmallAsync({{hostCtl,&hc},{stepControl,&stepCtl},{tokens,&batchX},{targets,&batchY}});
+            batchX.clear();batchY.clear();++groupedInputs;
+        }else e.uploadSmallAsync({{hostCtl,&hc},{stepControl,&stepCtl}});
         auto body=[&]{e.copyAt(hostCtl,optControl,16,0);e.barrier();packedValid.clear();forwardBody(serial,true);backwardBody(serial,true);phoenixOptimizer();
             e.copyToHost(losses,readback,0);e.copyToHost(optControl,readback,VkDeviceSize(R)*4);};
         e.runGraph(graphKey(3),body);
@@ -666,6 +684,12 @@ struct Runtime {
             mm(dz,x.a2,g(x.w1),H,D,R,1,0,false);biasGrad(dz,x.b1,H);mm(dz,w(x.w1),dn,R,D,H);
             normBack(x.R,x.n2,dn,tmp,x.g2,x.bn2);add(upstream,tmp,dr,R,D);
             mask(dr,go,R*D,key(step,i,2));mm(go,x.C,g(x.proj),D,D,R,1,0,false);biasGrad(go,x.pb,D);mm(go,w(x.proj),dc,R,D,D);
+            // The last layer still owns the shared probability buffers. For earlier
+            // layers reconstruct both buffers with the original step/dropout key.
+            if(options.replayAttention&&j<L){
+                att(0,x.Q,x.K,scores);
+                attentionForward(x,key(step,i,1));
+            }
             att(4,x.PD,dc,dv);att(3,dc,x.V,ddp);attentionBackward(x,key(step,i,1));
             att(6,ds,x.K,dq);att(7,ds,x.Q,dk);
             if(options.v22){
@@ -705,6 +729,19 @@ struct Runtime {
         // One scalar guard prevents nonfinite gradients from corrupting optimizer state.
         auto coef=e.download(clip);if(coef.size()!=1||!std::isfinite(coef[0])||coef[0]<=0)throw NumericError("Nonfinite gradient norm");
         if(options.dynamicScale)coef[0]/=lossScale;
+        if(cpu){
+            // All GPU gradients are complete. Do not change weight parity until every
+            // tensor has succeeded. Any CPU error is fatal, never a mixed-scale retry.
+            zero::Step controls(lr,options.decay,coef[0],step);
+            for(size_t i=0;i<params.size();++i){
+                auto& p=params[i];
+                auto w=e.download(p.w),g=e.download(grad(p));
+                cpu->update(w,g,moments[i],controls);
+                e.upload(p.next,w);
+                optimizerTransferBytes+=uint64_t(p.count)*12;
+            }
+            for(auto& p:params)std::swap(p.w,p.next);
+        }else
         // Reuse one scaled-gradient scratch buffer; each dependency is explicit.
         for(size_t start=0;start<params.size();start+=64){
             e.begin();size_t end=std::min(start+64,params.size());U decayBits;std::memcpy(&decayBits,&options.decay,4);if(!options.fastPath)op(19,dummy,dummy,scaled,dummy,rateBits,decayBits,step,1);
@@ -778,7 +815,15 @@ struct Runtime {
         U db,lb;std::memcpy(&db,&drop,4);std::memcpy(&lb,&baseLR,4);
         std::array<U,12> header{0x32435442u,options.dynamicScale?2u:1u,B,T,D,A,L,V,db,lb,step,U(params.size())};
         put(header.data(),header.size()*4);put(&dataKey,8);
-        if(options.fastPath){
+        if(cpu){
+            for(size_t i=0;i<params.size();++i){
+                auto w=e.download(params[i].w);
+                for(const auto* a:{&w,&moments[i]}){
+                    req(phoenix_host::allFinite(reinterpret_cast<const char*>(a->data()),4*a->size()),"Nonfinite checkpoint");
+                    put(a->data(),4*a->size());
+                }
+            }
+        }else if(options.fastPath){
             std::vector<size_t> ids;for(auto& p:params){ids.push_back(p.w);ids.push_back(p.state);}
             e.downloadSequence(ids,[&](const float* v,size_t n){for(size_t i=0;i<n;++i)req(std::isfinite(v[i]),"Nonfinite checkpoint");put(v,n*4);});
         }else for(auto& p:params)for(auto id:{p.w,p.state}){auto v=e.download(id);for(float x:v)req(std::isfinite(x),"Nonfinite checkpoint");put(v.data(),v.size()*4);}
@@ -804,6 +849,12 @@ struct Runtime {
         U db,lb;std::memcpy(&db,&drop,4);std::memcpy(&lb,&baseLR,4);
         req(h[0]==0x32435442u&&(h[1]==1||h[1]==2)&&(h[1]!=2||inference||options.dynamicScale)&&(inference||h[2]==B)&&h[3]==T&&h[4]==D&&h[5]==A&&h[6]==L&&h[7]==V&&(inference||(h[8]==db&&h[9]==lb&&key==dataKey))&&h[11]==params.size(),"Checkpoint configuration or corpus mismatch");
         for(auto& p:params)for(auto id:{p.w,p.state}){
+            if(cpu&&id==SIZE_MAX){
+                auto& a=moments.at(size_t(&p-params.data()));
+                get(a.data(),a.size()*4);
+                for(float x:a)req(std::isfinite(x),"Nonfinite CPU state");
+                continue;
+            }
             Vec a(e.v2BufferBytes(id)/4);get(a.data(),a.size()*4);for(float x:a)req(std::isfinite(x),"Nonfinite checkpoint");e.upload(id,a);
         }
         if(h[1]==2){std::array<U,4> trailer{};get(trailer.data(),trailer.size()*4);float restored;std::memcpy(&restored,&trailer[1],4);int exponent=0;
@@ -823,17 +874,25 @@ static std::vector<U> corpus(const std::filesystem::path& path,U vocab,U context
     for(U x:data){req(x<vocab,"Corpus token outside vocabulary");hash^=x;hash*=1099511628211ull;}
     hash^=data.size();hash*=1099511628211ull;return data;
 }
-static void selectBatch(Runtime& r,const std::vector<U>& data,U seed){
+static void selectBatch(Runtime& r,const std::vector<U>& data,U seed,bool defer=false){
     std::mt19937 rng(seed);std::uniform_int_distribution<size_t> pick(0,data.size()-r.T-1);
     Vec x(r.R),y(r.R);for(U b=0;b<r.B;b++){size_t offset=pick(rng);
         for(U t=0;t<r.T;t++){x[b*r.T+t]=float(data[offset+t]);y[b*r.T+t]=float(data[offset+t+1]);}}
-    r.batch(x,y);
+    if(defer){r.batchX=std::move(x);r.batchY=std::move(y);}
+    else r.batch(x,y);
 }
 static Options readOptions(const char* path){
     Options o;std::ifstream f(path);req(bool(f),"Options open");std::string line;std::map<std::string,bool> seen;
     while(std::getline(f,line)){if(line.empty()||line[0]=='#')continue;auto at=line.find('=');req(at!=std::string::npos,"Options syntax");auto k=line.substr(0,at),v=line.substr(at+1);req(!seen[k],"Duplicate option");seen[k]=true;
         auto u=[&](U max){return parse(v.c_str(),max);};auto fl=[&](){size_t end=0;float x=std::stof(v,&end);req(end==v.size()&&std::isfinite(x),"Invalid option number");return x;};
-        if(k=="apex_v4")o.v4=u(3);else if(k=="apex_v42")o.v42=u(3);else if(k=="phoenix_arch")o.phoenixArch=v;else if(k=="phoenix_select")o.phoenixSelect=u(3);else if(k=="phoenix_select_budget_ms")o.phoenixBudgetMs=u(86400000);else if(k=="phoenix_kernel")o.phoenixKernel=v;else if(k=="phoenix_graph")o.phoenixGraph=u(1);else if(k=="phoenix_experimental")o.phoenixExperimental=u(1);else if(k=="phoenix_metrics")o.phoenixMetrics=u(1);else if(k=="checkpoint_v3")o.checkpointV3=u(1);else if(k=="checkpoint_keep")o.checkpointKeep=u(1000);else if(k=="checkpoint_cached")o.checkpointCached=u(1);else if(k=="checkpoint_chunk_mib")o.checkpointChunkMiB=u(1024);else if(k=="checkpoint_snapshot")o.checkpointSnapshot=v;else if(k=="loss_scale_init")o.scaleInit=u(1u<<24);else if(k=="loss_scale_max")o.scaleMax=u(1u<<24);else if(k=="loss_scale_interval")o.scaleInterval=u(128);else if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="fast_path")o.fastPath=u(1);else if(k=="profile_gpu")o.profileGpu=u(1);else if(k=="fused_qkv")o.fusedQkv=u(1);else if(k=="native_half")o.nativeHalf=u(1);else if(k=="rdna4")o.rdna4=u(1);else if(k=="matrix")o.matrix=u(1);else if(k=="matrix_wave")o.matrixWave=u(64);else if(k=="v22")o.v22=u(1);else if(k=="async_checkpoint")o.asyncCheckpoint=u(1);else if(k=="deep_v22")o.deepV22=u(1);else if(k=="graph_replay")o.graphReplay=u(1);else if(k=="profile_kernels")o.profileKernels=u(1);else if(k=="dynamic_scale")o.dynamicScale=u(1);else if(k=="apex_v3")o.apexV3=u(1);else if(k=="whole_step")o.wholeStep=u(1);else if(k=="apex_v31")o.apexV31=u(1);else if(k=="f16_accumulate")o.f16Acc=u(1);else if(k=="matrix_auto")o.matrixAuto=u(1);else if(k=="kernel_profile")o.profile=v;else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else if(k=="cache_file")o.cache=v;else throw std::runtime_error("Unknown option: "+k);
+        if(k=="apex_v43")o.v43=u(3);
+        else if(k=="attention_replay")o.replayAttention=u(1);
+        else if(k=="trinity_peer")o.peer=u(1024);
+        else if(k=="zero_adam")o.zeroAdam=u(1);
+        else if(k=="zero_threads")o.zeroThreads=u(64);
+        else if(k=="zero_vector")o.zeroVector=u(1);
+        else if(k=="gemm_v6")o.v6=u(1);
+        else if(k=="apex_v4")o.v4=u(3);else if(k=="apex_v42")o.v42=u(3);else if(k=="phoenix_arch")o.phoenixArch=v;else if(k=="phoenix_select")o.phoenixSelect=u(3);else if(k=="phoenix_select_budget_ms")o.phoenixBudgetMs=u(86400000);else if(k=="phoenix_kernel")o.phoenixKernel=v;else if(k=="phoenix_graph")o.phoenixGraph=u(1);else if(k=="phoenix_experimental")o.phoenixExperimental=u(1);else if(k=="phoenix_metrics")o.phoenixMetrics=u(1);else if(k=="checkpoint_v3")o.checkpointV3=u(1);else if(k=="checkpoint_keep")o.checkpointKeep=u(1000);else if(k=="checkpoint_cached")o.checkpointCached=u(1);else if(k=="checkpoint_chunk_mib")o.checkpointChunkMiB=u(1024);else if(k=="checkpoint_snapshot")o.checkpointSnapshot=v;else if(k=="loss_scale_init")o.scaleInit=u(1u<<24);else if(k=="loss_scale_max")o.scaleMax=u(1u<<24);else if(k=="loss_scale_interval")o.scaleInterval=u(128);else if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="fast_path")o.fastPath=u(1);else if(k=="profile_gpu")o.profileGpu=u(1);else if(k=="fused_qkv")o.fusedQkv=u(1);else if(k=="native_half")o.nativeHalf=u(1);else if(k=="rdna4")o.rdna4=u(1);else if(k=="matrix")o.matrix=u(1);else if(k=="matrix_wave")o.matrixWave=u(64);else if(k=="v22")o.v22=u(1);else if(k=="async_checkpoint")o.asyncCheckpoint=u(1);else if(k=="deep_v22")o.deepV22=u(1);else if(k=="graph_replay")o.graphReplay=u(1);else if(k=="profile_kernels")o.profileKernels=u(1);else if(k=="dynamic_scale")o.dynamicScale=u(1);else if(k=="apex_v3")o.apexV3=u(1);else if(k=="whole_step")o.wholeStep=u(1);else if(k=="apex_v31")o.apexV31=u(1);else if(k=="f16_accumulate")o.f16Acc=u(1);else if(k=="matrix_auto")o.matrixAuto=u(1);else if(k=="kernel_profile")o.profile=v;else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else if(k=="cache_file")o.cache=v;else throw std::runtime_error("Unknown option: "+k);
     }
     // V4 owns the execution flags. 1: replay FP32, 2: half inputs, 3: packed partial sums.
     if(o.v4){
@@ -847,6 +906,11 @@ static Options readOptions(const char* path){
         o.wholeStep=o.graphReplay&&o.accumulation==1;
         std::cout<<"apex_version=4.1.0-alpha1 apex_v4="<<o.v4<<" packed_partial="<<o.f16Acc<<std::endl;
     }
+    req(!o.replayAttention||o.v43,"attention_replay requires Supernova");
+    req(!o.v43||(!o.v42&&!o.v4),"Select one Apex version");
+    req(!o.zeroAdam||(o.v43&&o.zeroThreads&&!o.checkpointV3&&!o.checkpointKeep),"Zero requires apex_v43, positive threads and synchronous checkpoints without retention");
+    req(!o.v6||o.v43>1,"gemm_v6 requires Supernova mixed or packed precision");
+    if(o.v43)o.v42=o.v43;
     // V4.2 Phoenix owns the same flags as V4.1 (1: FP32 replay, 2: mixed, 3: packed) plus the
     // dispatcher, GEMM V5 selection, Graph V2 for half precision and Checkpoint Engine V3.
     if(o.v42){
@@ -856,7 +920,11 @@ static Options readOptions(const char* path){
         o.mixed=o.dynamicScale=o.v42>1;o.f16Acc=o.v42==3;
         o.apexV3=o.graphReplay=o.v42==1;o.wholeStep=o.graphReplay&&o.accumulation==1;
         if(!seen["checkpoint_v3"])o.checkpointV3=true;
-        std::cout<<"apex_version=4.2.0-phoenix apex_v42="<<o.v42<<" packed_partial="<<o.f16Acc<<std::endl;
+        if(o.zeroAdam){
+            o.wholeStep=o.phoenixGraph=o.asyncCheckpoint=o.checkpointV3=false;
+        }
+        if(o.v43)std::cout<<"apex_version=4.3.0-supernova apex_v43="<<o.v43<<" gemm_v6="<<o.v6<<" zero_adam="<<o.zeroAdam<<std::endl;
+        else std::cout<<"apex_version=4.2.0-phoenix apex_v42="<<o.v42<<" packed_partial="<<o.f16Acc<<std::endl;
     }
     for(const char* key:{"phoenix_select","phoenix_select_budget_ms","phoenix_kernel","phoenix_graph","phoenix_experimental"})req(!seen[key]||o.v42>1,"Phoenix kernel selection and Graph V2 options require apex_v42=2 or 3");
     req(o.scaleInit>=1&&(o.scaleInit&(o.scaleInit-1))==0&&o.scaleMax>=1&&(o.scaleMax&(o.scaleMax-1))==0&&o.scaleInit<=o.scaleMax&&o.scaleInterval>=1&&((!seen["loss_scale_init"]&&!seen["loss_scale_interval"]&&!seen["loss_scale_max"])||o.dynamicScale),"loss_scale_init/loss_scale_max must be powers of two (init <= max <= 2^24), loss_scale_interval 1..128; all require dynamic scaling");
@@ -873,11 +941,15 @@ int main(int argc,char** argv){try{
     bool generateMode=argc==17&&std::string(argv[12])=="--generate";
     bool dataMode=(argc==16||argc==17)&&std::string(argv[12])=="--corpus";
     req(argc==12||argc==14||dataMode||generateMode,"Usage: biocompute_apex_v2 B T D heads layers vocab steps shader_dir device dropout lr [weights.bin evidence.bin | --corpus train.u32 val.u32 checkpoint.bin [resume.bin]]");
-    U B=parse(argv[1],8),T=parse(argv[2],128),D=parse(argv[3],(opt.v4||opt.v42)?1024:640),A=parse(argv[4],32),L=parse(argv[5],(opt.v4||opt.v42)?11:10),V=parse(argv[6],8000),steps=parse(argv[7],100000),device=parse(argv[9],1024);
+    U B=parse(argv[1],8),T=parse(argv[2],128),D=parse(argv[3],(opt.v4||opt.v42)?1024:640),A=parse(argv[4],32),L=parse(argv[5],opt.v43?27:(opt.v4||opt.v42)?11:10),V=parse(argv[6],8000),steps=parse(argv[7],100000),device=parse(argv[9],1024);
     size_t end=0;float dropout=std::stof(argv[10],&end);req(end==std::strlen(argv[10]),"Invalid dropout");float lr=std::stof(argv[11],&end);req(end==std::strlen(argv[11]),"Invalid LR");
     req(steps&&B&&T&&D&&A&&L&&V&&opt.minLR<=lr,"Positive config required");req(opt.accumulation==1||dataMode,"Accumulation requires corpus mode");req(!opt.dynamicScale||dataMode,"Dynamic scaling requires corpus mode");
     uint64_t dataKey=14695981039346656037ull;std::vector<U> train,val;
     if(dataMode){train=corpus(argv[13],V,T,dataKey);val=corpus(argv[14],V,T,dataKey);req(!std::filesystem::equivalent(argv[13],argv[14]),"Train and validation paths identical");req(!std::filesystem::exists(argv[15]),"Output exists");}
+    if(opt.peer!=UINT32_MAX){
+        req(dataMode&&opt.v43==1&&opt.accumulation==2&&opt.peer!=device,
+            "Trinity requires FP32 Supernova corpus mode, two microbatches and different adapters");
+    }
     Runtime r;r.options=opt;r.init(argv[8],device,B,T,D,A,L,V,dropout,lr);r.e.memoryReport();r.sampleVram();
     if(generateMode){req(B==1,"Generation requires batch 1");r.restore(argv[13],0,true);r.drop=0;uint64_t hash=0; 
         std::ifstream in(argv[14],std::ios::binary|std::ios::ate);req(bool(in),"Prompt open");auto bytes=in.tellg();req(bytes>0&&bytes%4==0&&bytes<=4*100000,"Invalid prompt");std::vector<U> ids(size_t(bytes)/4);in.seekg(0);in.read(reinterpret_cast<char*>(ids.data()),bytes);req(bool(in),"Prompt read");for(U id:ids)req(id<V,"Prompt token");U count=parse(argv[16],1024);req(count&&!std::filesystem::exists(argv[15]),"Invalid generation output");std::vector<U> result; 
@@ -889,6 +961,28 @@ int main(int argc,char** argv){try{
     req(startStep<steps,"Resume step must precede target step");if(!opt.initial.empty()){req(!startStep&&dataMode&&argc!=17,"Initial weights require a fresh corpus run");std::ifstream f(opt.initial,std::ios::binary);req(bool(f),"Initial weights open");r.load(f);}
     if(argc==14){std::ifstream f(argv[12],std::ios::binary);req(bool(f),"Cannot read weights");r.load(f);}
     if(!dataMode){Vec x(B*T),y(B*T);for(U i=0;i<B*T;++i){x[i]=float(i%V);y[i]=float((i+1)%V);}r.batch(x,y);}
+    std::unique_ptr<Runtime> peer;
+    uint64_t peerBytes=0;
+    auto broadcast=[&]{
+        for(size_t i=0;i<r.params.size();++i){
+            auto& a=r.params[i];auto& b=peer->params.at(i);
+            req(a.name==b.name&&a.count==b.count,"Replica parameter mismatch");
+            peer->e.upload(b.w,r.e.download(a.w));
+            peerBytes+=uint64_t(a.count)*8;
+        }
+        peer->packedValid.clear();
+    };
+    if(opt.peer!=UINT32_MAX){
+        peer.reset(new Runtime);
+        peer->options=opt;
+        peer->options.cache.clear();
+        peer->options.accumulation=1;
+        peer->options.wholeStep=false;
+        peer->options.zeroAdam=false;
+        peer->init(argv[8],opt.peer,B,T,D,A,L,V,dropout,lr);
+        broadcast();
+        std::cout<<"trinity_peer="<<opt.peer<<" trinity_mode=synchronous_fp32 microbatches=2\n";
+    }
     std::ofstream evidence;
     if(argc==14){req(!std::filesystem::exists(argv[13]),"Evidence already exists");evidence.open(argv[13],std::ios::binary);req(bool(evidence),"Cannot write evidence");}
     using Clock=std::chrono::steady_clock;
@@ -904,9 +998,21 @@ int main(int argc,char** argv){try{
         double loss=0;
         for(;;){
             try{
-                auto tick=Clock::now();r.clearAccum();charge(optimizerSeconds,tick);loss=0;bool fused=false;for(U micro=0;micro<opt.accumulation;++micro){
+                auto tick=Clock::now();r.clearAccum();charge(optimizerSeconds,tick);loss=0;bool fused=false;
+                // Separate Vulkan instances/queues. The primary owns the optimizer and
+                // checkpoint. Reduce in the exact order of the serial two-batch path.
+                std::future<double> remote;
+                if(peer){
+                    remote=std::async(std::launch::async,[&,serial=step*2+1]{
+                        selectBatch(*peer,train,42u+serial*0x9e3779b9u);
+                        peer->forward(serial);
+                        peer->backward(serial);
+                        return peer->readLoss();
+                    });
+                }
+                for(U micro=0;micro<(peer?1u:opt.accumulation);++micro){
                     U serial=step*opt.accumulation+micro;
-                    tick=Clock::now();if(dataMode)selectBatch(r,train,42u+serial*0x9e3779b9u);charge(batchSeconds,tick);
+                    tick=Clock::now();if(dataMode)selectBatch(r,train,42u+serial*0x9e3779b9u,opt.v43&&r.phoenixReady());charge(batchSeconds,tick);
                     if(r.fusedReady()){tick=Clock::now();loss=r.fusedStep(serial,step+1);charge(fusedSeconds,tick);fused=true;break;}
                     if(r.phoenixReady()){tick=Clock::now();loss=r.phoenixStep(serial,step+1);charge(fusedSeconds,tick);fused=true;break;}
                     tick=Clock::now();r.forward(serial);charge(forwardSeconds,tick);
@@ -914,9 +1020,20 @@ int main(int argc,char** argv){try{
                     tick=Clock::now();loss+=r.readLoss()/opt.accumulation;charge(lossSeconds,tick);
                     tick=Clock::now();r.accumulate();charge(optimizerSeconds,tick);
                 }
+                if(peer){
+                    tick=Clock::now();
+                    loss+=remote.get()*.5;
+                    for(size_t i=0;i<r.params.size();++i){
+                        auto& p=r.params[i];
+                        r.e.upload(p.g,peer->e.download(peer->params[i].g));
+                        peerBytes+=uint64_t(p.count)*8;
+                    }
+                    r.accumulate();
+                    charge(optimizerSeconds,tick);
+                }
                 if(step==startStep&&evidence.is_open())r.save(evidence,true);
                 if(fused)break;
-                tick=Clock::now();r.update(step+1);charge(optimizerSeconds,tick);break;
+                tick=Clock::now();r.update(step+1);if(peer)broadcast();charge(optimizerSeconds,tick);break;
             }catch(const NumericError& ex){
                 if(!r.options.mixed||evidence.is_open())throw;
                 if(r.options.dynamicScale&&r.lossScale>1.f){r.lossScale*=.5f;r.scaleGood=0;++r.scaleRetries;std::cout<<"loss_scale_retry="<<r.lossScale<<" reason="<<ex.what()<<std::endl;continue;}
@@ -944,6 +1061,9 @@ int main(int argc,char** argv){try{
     r.e.savePipelineCache();r.saveWinners();r.phoenixSaveCache();
     const double totalSeconds=std::chrono::duration<double>(Clock::now()-start).count();
     std::cout<<"training_wall_seconds_including_validation="<<totalSeconds<<" end_to_end_tokens_per_second="<<trainedTokens/std::max(.000001,totalSeconds)<<"\n";
+    if(opt.v43)std::cout<<"grouped_inputs="<<r.groupedInputs<<" attention_replay_saved_bytes="<<(opt.replayAttention?uint64_t(r.P)*8*(L-1):0)<<"\n";
+    if(peer)std::cout<<"trinity_transfer_bytes="<<peerBytes<<"\n";
+    if(r.cpu)std::cout<<"zero_transfer_bytes="<<r.optimizerTransferBytes<<"\n";
     std::cout<<"profile_batch_s="<<batchSeconds<<" profile_forward_s="<<forwardSeconds<<" profile_backward_s="<<backwardSeconds<<" profile_loss_s="<<lossSeconds<<" profile_optimizer_s="<<optimizerSeconds<<" profile_checkpoint_s="<<checkpointSeconds<<" profile_validation_s="<<validationSeconds<<" profile_final_forward_s="<<finalForwardSeconds<<" profile_sync_submissions="<<r.e.submissionCount()-initialSubmissions<<" profile_sync_wall_ms="<<r.e.submissionWallMs()-initialSyncMs<<" profile_gpu_samples="<<r.e.gpuSampleCount()<<" profile_gpu_ms="<<r.e.gpuElapsedMs()<<" descriptor_hits="<<r.e.descriptorHitCount()<<" descriptor_allocations="<<r.e.descriptorAllocationCount()<<" matrix_calls="<<r.matrixCalls<<" matrix_shape_fallbacks="<<r.matrixFallbacks<<" qkv_backward_calls="<<r.qkvBackwardCalls<<" async_snapshots="<<r.asyncSnapshots<<" checkpoint_snapshot_s="<<r.checkpointSnapshotSeconds<<" checkpoint_disk_s="<<r.checkpointDiskSeconds<<" checkpoint_wait_s="<<r.checkpointWaitSeconds<<" graph_records="<<r.e.graphRecordCount()<<" graph_replays="<<r.e.graphReplayCount()<<" activation_aliases="<<r.activationAliases<<" direct_snapshots="<<r.directSnapshots<<" small_uploads="<<r.e.smallUploadCount()<<" loss_scale="<<r.lossScale<<" loss_scale_retries="<<r.scaleRetries<<" apex_v3_calls="<<r.v3Calls<<" fused_steps="<<r.fusedSteps<<" profile_fused_step_s="<<fusedSeconds<<" v31_fp16_calls="<<r.v31HalfCalls<<" profile_kernel_calls="<<r.profileCalls<<" barriers_elided="<<r.barriersElided<<" vram_process_usage_peak_bytes="<<(r.vramPeak>=0?std::to_string(r.vramPeak):std::string("unavailable"))<<"\n";
     if(opt.v4||opt.v42){
         const double active=batchSeconds+forwardSeconds+backwardSeconds+lossSeconds+optimizerSeconds+fusedSeconds;
@@ -953,7 +1073,7 @@ int main(int argc,char** argv){try{
         if(opt.v42){
             uint64_t paramCount=0;for(auto& p:r.params)paramCount+=p.count;
             const auto& pr=r.e.phoenixArch();const double activeTps=trainedTokens/std::max(1e-6,active);
-            auto mfu=[&](double flops,bool half){double peak=phoenix::peakTflops(pr,half);return peak>0?std::to_string(100.0*activeTps*flops/(peak*1e12)):std::string("unavailable");};
+            auto mfu=[&](double flops,bool half){double peak=phoenix::peakTflops(pr,half);return !peer&&peak>0?std::to_string(100.0*activeTps*flops/(peak*1e12)):std::string("unavailable");};
             const bool half=r.options.mixed;
             std::cout<<"v42_active_tps="<<activeTps<<" v42_train_tps="<<trainedTokens/std::max(1e-6,trainSeconds)<<" v42_end_to_end_tps="<<trainedTokens/std::max(.000001,totalSeconds)
                      <<" v42_parameters="<<paramCount<<" v42_mfu_6n_pct_vs_fp32_peak="<<mfu(phoenix::flops6N(double(paramCount)),false)

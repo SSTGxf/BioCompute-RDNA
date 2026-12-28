@@ -2,6 +2,15 @@ cmake_minimum_required(VERSION 3.24)
 project(BioComputeRDNA VERSION 0.9.6 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+option(SUPERNOVA_CPU_ONLY "Build the Zero CPU tests without Vulkan" OFF)
+if(SUPERNOVA_CPU_ONLY)
+  find_package(Threads REQUIRED)
+  enable_testing()
+  add_executable(zero_test tests/zero_test.cpp)
+  target_link_libraries(zero_test PRIVATE Threads::Threads)
+  add_test(NAME supernova_zero COMMAND zero_test)
+  return()
+endif()
 find_package(Vulkan REQUIRED COMPONENTS glslc)
 add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/matmul.spv"
   COMMAND Vulkan::glslc -O "${CMAKE_CURRENT_SOURCE_DIR}/shaders/matmul.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/matmul.spv"
@@ -387,6 +396,12 @@ foreach(CFG ${PHOENIX_V5_VARIANTS})
       "${CMAKE_CURRENT_SOURCE_DIR}/shaders/phoenix_gemm_f16.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/${PNAME}.spv"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/phoenix_gemm_f16.comp" VERBATIM)
   list(APPEND APEX_V2_SHADERS "${CMAKE_CURRENT_BINARY_DIR}/${PNAME}.spv")
+  add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/v6/${PNAME}.spv"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/v6"
+    COMMAND Vulkan::glslc -DPAD=1 --target-env=vulkan1.1 -O -DBM=${PBM} -DBN=${PBN} -DTM=${PTM} -DTN=${PTN} -DBK=${PBK} -DFOLD=${PFOLD}
+      "${CMAKE_CURRENT_SOURCE_DIR}/shaders/phoenix_gemm_f16.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/v6/${PNAME}.spv"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/phoenix_gemm_f16.comp" VERBATIM)
+  list(APPEND APEX_V2_SHADERS "${CMAKE_CURRENT_BINARY_DIR}/v6/${PNAME}.spv")
 endforeach()
 foreach(SHADER phoenix_step)
   add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${SHADER}.spv"
@@ -489,3 +504,13 @@ add_executable(phoenix_stream_test tests/phoenix_stream.cpp)
 target_link_libraries(phoenix_stream_test PRIVATE Threads::Threads)
 add_test(NAME phoenix_stream_host COMMAND phoenix_stream_test)
 set_tests_properties(phoenix_stream_host PROPERTIES TIMEOUT 120)
+
+add_executable(zero_test tests/zero_test.cpp)
+target_link_libraries(zero_test PRIVATE Threads::Threads)
+add_test(NAME supernova_zero COMMAND zero_test)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME supernova_runner COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_supernova.py")
+  add_test(NAME supernova_zero_vulkan COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/apex42.py"
+    --build "${CMAKE_CURRENT_BINARY_DIR}" --supernova --tiny --zero --steps 4)
+  set_tests_properties(supernova_zero_vulkan PROPERTIES TIMEOUT 600)
+endif()

@@ -42,7 +42,7 @@ from sinclair_benchmark import synthetic_corpus  # noqa: E402
 
 VERSION = "4.2.0-phoenix"
 PRECISIONS = {"fp32": 1, "mixed32": 2, "packed16": 3}
-MODELS = {54: (640, 10, 10), 147: (1024, 16, 11)}
+MODELS = {54: (640, 10, 10), 147: (1024, 16, 11), 350: (1024, 16, 27)}
 TINY = (32, 4, 5)  # width, heads, layers; vocab 64, batch 2, context 4 (software Vulkan smoke)
 # V4.1 RX 5700 XT baselines supplied with the V4.2 scope (collaborator-reported, Sinclair,
 # batch 8, context 128, 100 synthetic steps). Shown beside new results, never mixed into them.
@@ -60,7 +60,7 @@ METRIC_KEYS = ("training_tokens final_loss validation_loss v4_active_tps v4_trai
                "profile_sync_submissions graph_replays fused_steps profile_checkpoint_s loss_scale overflow_skips "
                "precision_fallbacks phoenix_v5_calls phoenix_select_submissions sync_submissions_excluding_selection "
                "checkpoint_v3_blocking_s checkpoint_v3_transfer_s checkpoint_v3_serialize_s checkpoint_v3_checksum_s "
-               "checkpoint_v3_snapshot_s checkpoint_v3_bytes phoenix_measured phoenix_rejected phoenix_cache_hits").split()
+               "checkpoint_v31_copy_s checkpoint_v31_hash_s checkpoint_v31_sync_s checkpoint_v31_validate_s grouped_inputs attention_replay_saved_bytes zero_transfer_bytes fabric_host_state_bytes trinity_transfer_bytes gemm_v6 checkpoint_v3_snapshot_s checkpoint_v3_bytes phoenix_measured phoenix_rejected phoenix_cache_hits").split()
 
 
 def scrub(text, extra=()):
@@ -109,6 +109,14 @@ def choose(cards, primary, secondary, dual, allow_any):
     return primary, (secondary if dual else None)
 
 
+def file_digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def parse_metrics(log):
     values = dict(re.findall(r"(?:^|\s)(\w+)=([^\s]+)", log))
     row = {}
@@ -127,10 +135,10 @@ def parse_metrics(log):
     return row, kernels
 
 
-def check_run(log, mode, steps, card_name, allow_fallback=False):
+def check_run(log, mode, steps, card_name, allow_fallback=False, version=VERSION):
     if not log.rstrip().endswith("PASS"):
         raise ValueError("Run did not finish (no PASS)")
-    if f"apex_version={VERSION}" not in log:
+    if f"apex_version={version}" not in log:
         raise ValueError("Wrong binary (apex_version)")
     if card_name and f"device={card_name} vendor=" not in log:
         raise ValueError("Wrong adapter")
@@ -150,12 +158,15 @@ def check_run(log, mode, steps, card_name, allow_fallback=False):
 class Runner:
     def __init__(self, args):
         self.args = args
+        self.supernova = getattr(args, "supernova", False)
+        self.version = "4.3.0-supernova" if self.supernova else VERSION
+        tag = "supernova" if self.supernova else "apex42"
         self.build = args.build.resolve()
         self.ext = ".exe" if (self.build / "biocompute_apex_v2.exe").exists() or (self.build / "Release" / "biocompute_apex_v2.exe").exists() else ""
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-        self.out = (args.out or Path(f"apex42-evidence-{stamp}")).resolve()
+        self.out = (args.out or Path(f"{tag}-evidence-{stamp}")).resolve()
         self.out.mkdir(parents=True, exist_ok=False)
-        self.report = {"apex_version": VERSION, "started": stamp, "args": {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()},
+        self.report = {"apex_version": self.version, "started": stamp, "args": {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()},
                        "evidence_source": "software_or_tiny" if args.tiny else "physical_adapter_runs", "runs": [], "comparisons": [],
                        "probes": {}, "dual": {}, "tuning": {}, "regression": {}, "checkpoint_integrity": [], "failures": []}
         self.kernels = []
@@ -193,7 +204,7 @@ class Runner:
             if p.exists():
                 binaries[name] = hashlib.sha256(p.read_bytes()).hexdigest()
         spv = hashlib.sha256()
-        for p in sorted(self.build.glob("p5_*.spv")) + sorted(self.build.glob("phoenix_step.spv")):
+        for p in sorted(self.build.glob("p5_*.spv")) + (sorted(self.build.glob("v6/p5_*.spv")) if self.supernova else []) + sorted(self.build.glob("phoenix_step.spv")):
             spv.update(p.name.encode()); spv.update(p.read_bytes())
         self.report["build"] = {"commit": commit, "uncommitted_changes": dirty, "binary_sha256": binaries, "phoenix_spirv_sha256": spv.hexdigest(),
                                 "python": platform.python_version(), "os": platform.platform(terse=True)}
@@ -201,7 +212,7 @@ class Runner:
             self.report["build"]["build_info"] = (self.build / "BUILD_INFO.txt").read_text()
 
     # ---- one training job ----------------------------------------------------------------
-    def job(self, label, index, mode, model, steps, seed=20261226, extra="", resume_from=None, keep_checkpoint=False, allow_fallback=False, interval=None):
+    def job(self, label, index, mode, model, steps, seed=20261226, extra="", resume_from=None, keep_checkpoint=False, allow_fallback=False, interval=None, accumulation=1):
         d = self.out / "runs" / label
         d.mkdir(parents=True)
         if self.args.tiny:
@@ -209,10 +220,17 @@ class Runner:
             dims = ["2", "4", str(width), str(heads), str(layers), "64"]
         else:
             width, heads, layers = MODELS[model]
-            dims = ["8", "128", str(width), str(heads), str(layers), "8000"]
+            dims = ["1" if model == 350 else "8", "128", str(width), str(heads), str(layers), "8000"]
         interval = interval if interval is not None else max(1, steps // 2)
-        options = (f"apex_v42={PRECISIONS[mode]}\nwarmup={min(10, steps // 2)}\nschedule={steps}\nmin_lr=0.00003\n"
-                   f"interval={interval}\naccumulation=1\n{extra}")
+        if self.supernova and mode != "fp32" and self.args.v6:
+            extra += "gemm_v6=1\n"
+        if self.supernova and (self.args.attention_replay or model == 350):
+            extra += "attention_replay=1\n"
+        if model == 350:
+            extra += f"zero_adam=1\nzero_threads={self.args.zero_threads}\n"
+        version_key = "apex_v43" if self.supernova else "apex_v42"
+        options = (f"{version_key}={PRECISIONS[mode]}\nwarmup={min(10, steps // 2)}\nschedule={steps}\nmin_lr=0.00003\n"
+                   f"interval={interval}\naccumulation={accumulation}\n{extra}")
         (d / "options.txt").write_text(options)
         work = Path(tempfile.mkdtemp(prefix="apex42-", dir=str(self.out)))
         try:
@@ -231,7 +249,7 @@ class Runner:
             self.write(f"runs/{label}/train.log", log)
             if p.returncode:
                 raise ValueError(f"{label}: exit code {p.returncode}: " + scrub(log[-400:]))
-            check_run(log, mode, steps, self.cards[index]["name"] if not self.args.tiny else None, allow_fallback)
+            check_run(log, mode, steps, self.cards[index]["name"] if not self.args.tiny else None, allow_fallback, self.version)
             row, kernels = parse_metrics(log)
             for k in kernels:
                 k.update(label=label)
@@ -241,8 +259,13 @@ class Runner:
             side = Path(str(ck) + ".fnv1a64")
             integrity = {"label": label, "checkpoint_present": ck.is_file(), "sidecar_present": side.is_file(),
                          "bytes": ck.stat().st_size if ck.is_file() else 0,
-                         "sha256": hashlib.sha256(ck.read_bytes()).hexdigest() if ck.is_file() and ck.stat().st_size < (3 << 30) else None,
+                         "sha256": file_digest(ck) if ck.is_file() else None,
                          "resume_verified": "checkpoint_integrity=verified" in log if resume_from else None}
+            if self.supernova:
+                subprocess.run([str(self.binary("zero_test")), "--verify", str(ck)], check=True, timeout=300)
+                integrity["fnv_verified"] = True
+                if resume_from and not integrity["resume_verified"]:
+                    raise ValueError("Resume checksum not verified")
             if not integrity["checkpoint_present"] or not integrity["sidecar_present"]:
                 raise ValueError(f"{label}: missing checkpoint or integrity sidecar")
             with self.lock:
@@ -265,6 +288,32 @@ class Runner:
             return row, kept
         finally:
             shutil.rmtree(work, ignore_errors=True)
+
+    def equivalence(self, steps, trinity):
+        """Compare full weight and optimizer tensors, including deterministic resume."""
+        base = dict(index=self.primary, mode="fp32", model=self.args.model, steps=steps,
+                    keep_checkpoint=True, accumulation=2 if trinity else 1)
+        extra = (f"trinity_peer={self.secondary}\n" if trinity else
+                 f"zero_adam=1\nzero_threads={self.args.zero_threads}\n")
+        label = "trinity" if trinity else "zero"
+        _, ref = self.job("serial_reference", **base)
+        _, actual = self.job(label, extra=extra, **base)
+        check = subprocess.run([str(self.binary("zero_test")), "--compare", str(ref["checkpoint"]),
+                                str(actual["checkpoint"])], capture_output=True, text=True, timeout=600)
+        self.write("equivalence.txt", check.stdout + check.stderr)
+        if check.returncode:
+            raise ValueError("Full checkpoint comparison failed. See equivalence.txt")
+        half = actual[f"checkpoint.step{steps // 2}"]
+        _, resumed = self.job(label+"_resumed", extra=extra, resume_from=half, **base)
+        with actual["checkpoint"].open("rb") as a, resumed["checkpoint"].open("rb") as b:
+            while True:
+                block = a.read(1 << 20)
+                if block != b.read(1 << 20):
+                    raise ValueError("Resume differs from uninterrupted training")
+                if not block:
+                    break
+        self.report["regression"] = {"mode": label, "equivalence": check.stdout.strip(),
+                                     "resume_byte_identical": True}
 
     # ---- suites --------------------------------------------------------------------------
     def precision_suite(self, model, steps, repeats, tag):
@@ -412,7 +461,7 @@ class Runner:
 
     def markdown(self):
         r = self.report
-        lines = [f"# Apex Tech {VERSION} hardware test", "",
+        lines = [f"# Apex Tech {self.version} hardware test", "",
                  f"Result: **{'PASS' if r.get('passed') else 'FAIL'}** · evidence source: `{r['evidence_source']}` · commit `{r.get('build', {}).get('commit', 'unknown')}`"
                  + (" (uncommitted changes)" if r.get("build", {}).get("uncommitted_changes") else ""), ""]
         if r.get("adapters"):
@@ -488,7 +537,7 @@ def main(argv=None):
     ap.add_argument("--build", type=Path, default=Path("build42"))
     ap.add_argument("--out", type=Path)
     ap.add_argument("--quick", action="store_true", help="54M, 10 steps, all precisions, one repeat")
-    ap.add_argument("--model", type=int, choices=[54, 147], default=54)
+    ap.add_argument("--model", type=int, choices=[54, 147, 350], default=54)
     ap.add_argument("--steps", type=int)
     ap.add_argument("--repeats", type=int)
     ap.add_argument("--dual", action="store_true")
@@ -501,8 +550,34 @@ def main(argv=None):
     ap.add_argument("--secondary", type=int)
     ap.add_argument("--allow-any-adapter", action="store_true", help="allow non-AMD adapters (software smoke tests)")
     ap.add_argument("--tiny", action="store_true", help="tiny model for software Vulkan smoke tests; not hardware evidence")
+    ap.add_argument("--attention-replay", action="store_true", help="Share attention probabilities and recompute during backward")
+    ap.add_argument("--supernova", action="store_true")
+    ap.add_argument("--v6", action="store_true", help="Padded LDS trial on half precision")
+    ap.add_argument("--zero-threads", type=int, default=4)
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--zero", action="store_true", help="CPU AdamW equivalence and resume")
+    group.add_argument("--trinity", action="store_true", help="Synchronous two-device FP32 equivalence and resume")
     args = ap.parse_args(argv)
-    args.full_dual = False
+    if args.model==350:
+        if not args.supernova or any((args.zero,args.trinity,args.v6,args.tiny,args.quick,args.dual,args.full,args.probe,args.regression,args.tune)):
+            ap.error("350M is a separate Supernova FP32 capacity test")
+        args.fp32_only = True
+        args.steps = args.steps or 2
+        args.repeats = args.repeats or 1
+    if (args.zero or args.trinity or args.v6 or args.attention_replay) and not args.supernova:
+        ap.error("Use Test-Supernova.cmd for Supernova features")
+    if args.v6 and args.fp32_only:
+        ap.error("V6 requires mixed or packed precision")
+    if not 1 <= args.zero_threads <= 64:
+        ap.error("--zero-threads must be 1..64")
+    if args.zero or args.trinity:
+        if any((args.dual,args.tune,args.quick,args.full,args.regression,args.probe,args.v6,args.repeats)):
+            ap.error("Run equivalence separately from throughput suites")
+        if args.steps is None:
+            args.steps = 4
+        if args.steps < 2:
+            ap.error("Equivalence requires two steps or more")
+    args.full_dual = args.trinity
     if args.steps is not None and not 1 <= args.steps <= 10000:
         ap.error("steps must be 1..10000")
     runner = Runner(args)
@@ -516,6 +591,9 @@ def main(argv=None):
         steps = args.steps or (10 if args.quick else 100)
         repeats = args.repeats or (1 if args.quick or args.tiny else 3)
         did = False
+        if args.zero or args.trinity:
+            runner.equivalence(steps, args.trinity)
+            did = True
         if args.quick or args.full:
             runner.precision_suite(54, args.steps or 10, 1, "quick")
             did = True

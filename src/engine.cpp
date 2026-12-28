@@ -413,8 +413,10 @@ public:
     static int v5Find(const std::string& spvName){for(U i=0;i<kV5Configs;++i)if(spvName==kV5Table[i].name)return int(i);return -1;}
     bool v5Launchable(U config)const{auto& s=kV5Table[config];auto& l=prop.limits;U lds=s.bk*(s.bm+s.bn)/4*8;
         return nativeHalf&&s.threads<=l.maxComputeWorkGroupInvocations&&l.maxComputeWorkGroupSize[0]>=16&&l.maxComputeWorkGroupSize[1]>=16&&lds<=l.maxComputeSharedMemorySize;}
-    U loadV5Half(const std::filesystem::path& dir,bool experimental){
+    U loadV5Half(const std::filesystem::path& dir,bool experimental,bool padded=false){
         U loaded=0;for(U c=0;c<kV5Configs;++c){if(kV5Table[c].experimental&&!experimental)continue;if(!v5Launchable(c))continue;
+            const auto& shape=kV5Table[c];
+            if(padded&&shape.bk*((shape.bm+shape.bn)/4+2)*8>prop.limits.maxComputeSharedMemorySize)continue;
             if(!std::filesystem::exists(dir/kV5Table[c].name)){std::cout<<"phoenix_v5_missing="<<kV5Table[c].name<<"\n";continue;}
             loadExtra(dir,171+c,kV5Table[c].name);++loaded;}
         return loaded;
