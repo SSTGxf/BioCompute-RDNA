@@ -7,7 +7,7 @@
 #include "phoenix_checkpoint.hpp"
 struct NumericError:std::runtime_error{using std::runtime_error::runtime_error;};
 struct Options {
-    U v4=0,accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; U v42=0,phoenixSelect=1,scaleInit=128,scaleInterval=128,scaleMax=32768,checkpointKeep=0,checkpointChunkMiB=64;bool phoenixGraph=true,phoenixExperimental=false,phoenixMetrics=false,checkpointV3=false;std::string phoenixArch="auto",phoenixKernel,checkpointSnapshot="auto";
+    U v4=0,accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; U v42=0,phoenixSelect=1,phoenixBudgetMs=0,scaleInit=128,scaleInterval=128,scaleMax=32768,checkpointKeep=0,checkpointChunkMiB=64;bool phoenixGraph=true,phoenixExperimental=false,phoenixMetrics=false,checkpointV3=false;std::string phoenixArch="auto",phoenixKernel,checkpointSnapshot="auto";
     bool pooled=true,optimized=true,recompute=false,autotune=false,mixed=false,fastPath=false,profileGpu=false,fusedQkv=false,nativeHalf=false,rdna4=false,matrix=false,v22=false,asyncCheckpoint=false,deepV22=false,graphReplay=false,profileKernels=false,dynamicScale=false,apexV3=false,wholeStep=false,apexV31=false,f16Acc=false,matrixAuto=false;std::string profile; U matrixWave=32; uint64_t budget=0; std::string initial,stop,cache;
 };
 struct Param {
@@ -185,7 +185,9 @@ struct Runtime {
         auto tiles=[&](U bm,U bn){return uint64_t((m+bm-1)/bm)*((n+bn-1)/bn);};
         std::vector<const char*> order;
         if(options.f16Acc){
-            if(pr.packedPreferSmallTiles)order=tiles(64,64)>=goal/2?std::vector<const char*>{"p5_64x64_t128_k16_f16","p5_64x32_t128_k16_f16","p5_32x32_t64_k16_f16"}:std::vector<const char*>{"p5_64x32_t128_k16_f16","p5_32x32_t64_k16_f16","p5_64x64_t128_k16_f16"};
+            // p5_64x64_t256_k16_f16 has the same code generation as the V3.1 64x64 FP16-accumulate
+            // kernel the collaborator measured at ~13.8 TFLOPS on Navi 21 (RGA: 67 VGPRs, same ISA).
+            if(pr.packedPreferSmallTiles)order=tiles(64,64)>=goal/2?std::vector<const char*>{"p5_64x64_t256_k16_f16","p5_64x64_t128_k16_f16","p5_64x32_t128_k16_f16"}:std::vector<const char*>{"p5_64x32_t128_k16_f16","p5_32x32_t64_k16_f16","p5_64x64_t256_k16_f16"};
             else order=tiles(128,128)>=goal?std::vector<const char*>{"p5_128x128_t256_k16_f16","p5_128x64_t256_k16_f16"}:tiles(128,64)>=goal?std::vector<const char*>{"p5_128x64_t256_k16_f16"}:std::vector<const char*>{"p5_64x64_t256_k16_f16"};
         }else{
             if(pr.arch==phoenix::Arch::N21||pr.arch==phoenix::Arch::N22)order=tiles(128,64)>=goal?std::vector<const char*>{"p5_128x64_t256_k16_acc32"}:std::vector<const char*>{"p5_64x64_t256_k16_acc32"};
@@ -198,10 +200,13 @@ struct Runtime {
     std::vector<int> phoenixCandidates(int def)const{
         std::vector<int> all;for(U i=0;i<Engine::kV5Configs;++i){auto& sh=Engine::v5Shape(i);if(e.hasV5(i)&&(sh.fold>0)==options.f16Acc&&(!sh.experimental||options.phoenixSelect>=3))all.push_back(int(i));}
         if(options.phoenixSelect>=2)return all;
-        // Quick mode: the default plus the three nearest tile areas.
-        auto area=[](int i){auto& sh=Engine::v5Shape(U(i));return std::log(double(sh.bm)*sh.bn);};
-        std::sort(all.begin(),all.end(),[&](int x,int y){return std::abs(area(x)-area(def))<std::abs(area(y)-area(def));});
-        std::vector<int> out{def};for(int i:all)if(i!=def&&out.size()<4)out.push_back(i);return out;
+        // Quick mode: the default plus the kernels with the best RGA 2.12 instruction density
+        // and no spills on gfx1010/1030/1031 (docs/evidence/phoenix-rga-20261228.md).
+        static const char* packedRank[]={"p5_64x64_t128_k32_f32","p5_64x64_t128_k16_f16","p5_128x64_t256_k16_f16","p5_64x64_t256_k16_f16","p5_64x32_t128_k16_f16"};
+        static const char* mixedRank[]={"p5_64x64_t128_k16_acc32","p5_128x64_t256_k16_acc32","p5_128x128_t256_k16_acc32","p5_64x64_t256_k16_acc32","p5_64x32_t128_k16_acc32"};
+        std::vector<int> out{def};
+        for(const char* name:options.f16Acc?packedRank:mixedRank){int i=v5Pick(name);if(i>=0&&i!=def&&out.size()<4)out.push_back(i);}
+        return out;
     }
     void phoenixLoadCache(){
         if(options.cache.empty()||!v42||!options.mixed)return;
@@ -226,7 +231,10 @@ struct Runtime {
             std::error_code ec;std::filesystem::rename(tmp,path,ec);if(ec){std::filesystem::remove(path,ec);ec.clear();std::filesystem::rename(tmp,path,ec);if(ec)throw std::runtime_error(ec.message());}
         }catch(const std::exception& ex){std::cerr<<"Phoenix cache not saved: "<<ex.what()<<"\n";}
     }
-    std::map<std::array<U,4>,std::string> phoenixSource;
+    std::map<std::array<U,4>,std::string> phoenixSource;double phoenixSelectSeconds=0;bool phoenixBudgetHit=false;
+    // Explicit selection wall-time budget in seconds: quick 60, standard 300, exhaustive 1800,
+    // or phoenix_select_budget_ms. Checked before each shape is measured.
+    double phoenixBudget()const{return options.phoenixBudgetMs?options.phoenixBudgetMs/1000.0:options.phoenixSelect>=3?1800.0:options.phoenixSelect==2?300.0:60.0;}
     // Chooses the V5 kernel for one half GEMM shape. Before tuning warm-up completes, every
     // choice is validated on live inputs against the FP32-accumulating 64x64 reference; packed
     // candidates must stay finite and within 5e-3 relative RMS, FP32-accumulating ones within
@@ -266,6 +274,10 @@ struct Runtime {
         if(chosen<0){auto cached=phoenixCached.find(key);
             if(cached!=phoenixCached.end()){if(valid(cached->second,rel)){chosen=cached->second;source="cache";++phoenixCacheHits;}else{++phoenixCacheRejected;std::cout<<"phoenix_cache_rejected="<<name(cached->second)<<" rel_rms="<<rel<<"\n";}}}
         if(chosen<0&&options.phoenixSelect==0){if(valid(def,rel)){chosen=def;source="default";}else{++phoenixRejected;std::cout<<"phoenix_rejected="<<name(def)<<" rel_rms="<<rel<<" reason=default_invalid\n";}}
+        const auto selectStart=std::chrono::steady_clock::now();
+        if(chosen<0&&options.phoenixSelect>0&&phoenixSelectSeconds>=phoenixBudget()){
+            if(!phoenixBudgetHit)std::cout<<"phoenix_select_budget_exhausted="<<phoenixBudget()<<"s remaining_shapes=validated_default\n";phoenixBudgetHit=true;
+            if(valid(def,rel)){chosen=def;source="default_budget";}}
         if(chosen<0&&options.phoenixSelect>0){
             double best=INFINITY,defMs=INFINITY;int winner=-1;U tried=0,rejected=0;
             for(int cfg:phoenixCandidates(def)){
@@ -277,6 +289,7 @@ struct Runtime {
             if(winner>=0){chosen=(std::isfinite(defMs)&&best*1.03>=defMs)?def:winner;source="measured";
                 std::cout<<"phoenix_select="<<m<<"x"<<n<<"x"<<k<<" flags="<<flags<<" precision="<<(options.f16Acc?"packed16":"mixed32")<<" kernel="<<name(chosen)<<" measured_ms="<<(chosen==def?defMs:best)<<" default="<<name(def)<<" default_ms="<<defMs<<" candidates="<<tried<<" rejected="<<rejected<<"\n";}
         }
+        phoenixSelectSeconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-selectStart).count();
         if(chosen<0){chosen=ref;source="reference_fallback";std::cout<<"phoenix_all_rejected="<<m<<"x"<<n<<"x"<<k<<" kernel="<<name(ref)<<" precision=fp16_acc32\n";}
         phoenixSelected[key]=chosen;phoenixSource[key]=source;phoenixSelectSubmissions+=e.submissionCount()-submissionsBefore;e.begin();return chosen;
     }
@@ -807,7 +820,7 @@ static Options readOptions(const char* path){
     Options o;std::ifstream f(path);req(bool(f),"Options open");std::string line;std::map<std::string,bool> seen;
     while(std::getline(f,line)){if(line.empty()||line[0]=='#')continue;auto at=line.find('=');req(at!=std::string::npos,"Options syntax");auto k=line.substr(0,at),v=line.substr(at+1);req(!seen[k],"Duplicate option");seen[k]=true;
         auto u=[&](U max){return parse(v.c_str(),max);};auto fl=[&](){size_t end=0;float x=std::stof(v,&end);req(end==v.size()&&std::isfinite(x),"Invalid option number");return x;};
-        if(k=="apex_v4")o.v4=u(3);else if(k=="apex_v42")o.v42=u(3);else if(k=="phoenix_arch")o.phoenixArch=v;else if(k=="phoenix_select")o.phoenixSelect=u(3);else if(k=="phoenix_kernel")o.phoenixKernel=v;else if(k=="phoenix_graph")o.phoenixGraph=u(1);else if(k=="phoenix_experimental")o.phoenixExperimental=u(1);else if(k=="phoenix_metrics")o.phoenixMetrics=u(1);else if(k=="checkpoint_v3")o.checkpointV3=u(1);else if(k=="checkpoint_keep")o.checkpointKeep=u(1000);else if(k=="checkpoint_chunk_mib")o.checkpointChunkMiB=u(1024);else if(k=="checkpoint_snapshot")o.checkpointSnapshot=v;else if(k=="loss_scale_init")o.scaleInit=u(1u<<24);else if(k=="loss_scale_max")o.scaleMax=u(1u<<24);else if(k=="loss_scale_interval")o.scaleInterval=u(128);else if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="fast_path")o.fastPath=u(1);else if(k=="profile_gpu")o.profileGpu=u(1);else if(k=="fused_qkv")o.fusedQkv=u(1);else if(k=="native_half")o.nativeHalf=u(1);else if(k=="rdna4")o.rdna4=u(1);else if(k=="matrix")o.matrix=u(1);else if(k=="matrix_wave")o.matrixWave=u(64);else if(k=="v22")o.v22=u(1);else if(k=="async_checkpoint")o.asyncCheckpoint=u(1);else if(k=="deep_v22")o.deepV22=u(1);else if(k=="graph_replay")o.graphReplay=u(1);else if(k=="profile_kernels")o.profileKernels=u(1);else if(k=="dynamic_scale")o.dynamicScale=u(1);else if(k=="apex_v3")o.apexV3=u(1);else if(k=="whole_step")o.wholeStep=u(1);else if(k=="apex_v31")o.apexV31=u(1);else if(k=="f16_accumulate")o.f16Acc=u(1);else if(k=="matrix_auto")o.matrixAuto=u(1);else if(k=="kernel_profile")o.profile=v;else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else if(k=="cache_file")o.cache=v;else throw std::runtime_error("Unknown option: "+k);
+        if(k=="apex_v4")o.v4=u(3);else if(k=="apex_v42")o.v42=u(3);else if(k=="phoenix_arch")o.phoenixArch=v;else if(k=="phoenix_select")o.phoenixSelect=u(3);else if(k=="phoenix_select_budget_ms")o.phoenixBudgetMs=u(86400000);else if(k=="phoenix_kernel")o.phoenixKernel=v;else if(k=="phoenix_graph")o.phoenixGraph=u(1);else if(k=="phoenix_experimental")o.phoenixExperimental=u(1);else if(k=="phoenix_metrics")o.phoenixMetrics=u(1);else if(k=="checkpoint_v3")o.checkpointV3=u(1);else if(k=="checkpoint_keep")o.checkpointKeep=u(1000);else if(k=="checkpoint_chunk_mib")o.checkpointChunkMiB=u(1024);else if(k=="checkpoint_snapshot")o.checkpointSnapshot=v;else if(k=="loss_scale_init")o.scaleInit=u(1u<<24);else if(k=="loss_scale_max")o.scaleMax=u(1u<<24);else if(k=="loss_scale_interval")o.scaleInterval=u(128);else if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="fast_path")o.fastPath=u(1);else if(k=="profile_gpu")o.profileGpu=u(1);else if(k=="fused_qkv")o.fusedQkv=u(1);else if(k=="native_half")o.nativeHalf=u(1);else if(k=="rdna4")o.rdna4=u(1);else if(k=="matrix")o.matrix=u(1);else if(k=="matrix_wave")o.matrixWave=u(64);else if(k=="v22")o.v22=u(1);else if(k=="async_checkpoint")o.asyncCheckpoint=u(1);else if(k=="deep_v22")o.deepV22=u(1);else if(k=="graph_replay")o.graphReplay=u(1);else if(k=="profile_kernels")o.profileKernels=u(1);else if(k=="dynamic_scale")o.dynamicScale=u(1);else if(k=="apex_v3")o.apexV3=u(1);else if(k=="whole_step")o.wholeStep=u(1);else if(k=="apex_v31")o.apexV31=u(1);else if(k=="f16_accumulate")o.f16Acc=u(1);else if(k=="matrix_auto")o.matrixAuto=u(1);else if(k=="kernel_profile")o.profile=v;else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else if(k=="cache_file")o.cache=v;else throw std::runtime_error("Unknown option: "+k);
     }
     // V4 owns the execution flags. 1: replay FP32, 2: half inputs, 3: packed partial sums.
     if(o.v4){
@@ -832,7 +845,7 @@ static Options readOptions(const char* path){
         if(!seen["checkpoint_v3"])o.checkpointV3=true;
         std::cout<<"apex_version=4.2.0-phoenix apex_v42="<<o.v42<<" packed_partial="<<o.f16Acc<<std::endl;
     }
-    for(const char* key:{"phoenix_select","phoenix_kernel","phoenix_graph","phoenix_experimental"})req(!seen[key]||o.v42>1,"Phoenix kernel selection and Graph V2 options require apex_v42=2 or 3");
+    for(const char* key:{"phoenix_select","phoenix_select_budget_ms","phoenix_kernel","phoenix_graph","phoenix_experimental"})req(!seen[key]||o.v42>1,"Phoenix kernel selection and Graph V2 options require apex_v42=2 or 3");
     req(o.scaleInit>=1&&(o.scaleInit&(o.scaleInit-1))==0&&o.scaleMax>=1&&(o.scaleMax&(o.scaleMax-1))==0&&o.scaleInit<=o.scaleMax&&o.scaleInterval>=1&&((!seen["loss_scale_init"]&&!seen["loss_scale_interval"]&&!seen["loss_scale_max"])||o.dynamicScale),"loss_scale_init/loss_scale_max must be powers of two (init <= max <= 2^24), loss_scale_interval 1..128; all require dynamic scaling");
     req(o.checkpointSnapshot=="auto"||o.checkpointSnapshot=="device"||o.checkpointSnapshot=="host","checkpoint_snapshot must be auto, device or host");
     req(o.checkpointChunkMiB>=1&&(!o.checkpointV3||o.fastPath),"checkpoint_v3 requires fast_path=1 and checkpoint_chunk_mib >= 1");
@@ -935,7 +948,7 @@ int main(int argc,char** argv){try{
                      <<" v42_mfu_attention_pct_vs_fp32_peak="<<mfu(phoenix::flopsWithAttention(double(paramCount),r.L,r.T,r.D),false)
                      <<" v42_mfu_basis=nominal_datasheet_peak v42_arch="<<pr.key
                      <<" phoenix_v5_calls="<<r.v5Calls<<" phoenix_measured="<<r.phoenixMeasured<<" phoenix_rejected="<<r.phoenixRejected<<" phoenix_cache_hits="<<r.phoenixCacheHits
-                     <<" phoenix_cache_rejected="<<r.phoenixCacheRejected<<" phoenix_select_submissions="<<r.phoenixSelectSubmissions<<" sync_submissions_excluding_selection="<<(r.e.submissionCount()-initialSubmissions-r.phoenixSelectSubmissions)<<" overflow_skips="<<r.overflowSkips<<" precision_fallbacks="<<r.precisionFallbacks<<"\n";
+                     <<" phoenix_cache_rejected="<<r.phoenixCacheRejected<<" phoenix_select_submissions="<<r.phoenixSelectSubmissions<<" phoenix_select_seconds="<<r.phoenixSelectSeconds<<" phoenix_select_budget_s="<<r.phoenixBudget()<<" sync_submissions_excluding_selection="<<(r.e.submissionCount()-initialSubmissions-r.phoenixSelectSubmissions)<<" overflow_skips="<<r.overflowSkips<<" precision_fallbacks="<<r.precisionFallbacks<<"\n";
         }
     }
     if(r.ckpt){auto& t=r.ckpt->timers;std::cout<<"checkpoint_v3_published_count="<<t.published<<" checkpoint_v3_chunks="<<t.chunks<<" checkpoint_v3_bytes="<<t.bytes<<" checkpoint_v3_device_snapshots="<<t.deviceSnapshots<<" checkpoint_v3_host_streams="<<t.hostStreams

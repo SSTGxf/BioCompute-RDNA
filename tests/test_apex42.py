@@ -130,6 +130,10 @@ def main():
         assert "precision_fallback=" not in ov_log
         assert math.isfinite(num(ov_log, "validation_loss"))
 
+        # Selection budget: once exhausted, remaining shapes use the validated profile default.
+        _, budget_log = run("budget", "apex_v42=2\ninterval=2\nclip=0.01\nphoenix_select=2\nphoenix_select_budget_ms=1\n")
+        assert "phoenix_select_budget_exhausted=" in budget_log and "source=default_budget" in budget_log and "source=measured" in budget_log
+
         # Forced kernel (validated) and precision mismatch rejection.
         _, forced_log = run("forced", "apex_v42=3\ninterval=2\nclip=0.01\nphoenix_kernel=p5_32x32_t64_k16_f16\n")
         assert "source=forced" in forced_log and "kernel=p5_32x32_t64_k16_f16_fold16" in forced_log

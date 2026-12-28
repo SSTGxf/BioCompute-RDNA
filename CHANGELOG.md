@@ -2,6 +2,34 @@
 
 Development milestones. Physical-GPU status is stated explicitly for each entry.
 
+## v0.9.8 — Apex Tech V4.2.0 "Project Phoenix" (hardware-test candidate)
+
+Physical validation on RX 5700 XT, RX 6700 XT and RX 6950 XT: **not yet run.** Verified on
+software Vulkan (lavapipe) and with AMD's offline compiler (RGA 2.12, gfx1010/gfx1030/gfx1031).
+See [docs/APEX42-PHOENIX.md](docs/APEX42-PHOENIX.md).
+
+Added
+- Phoenix architecture dispatcher (`src/phoenix_arch.hpp`): PCI-ID based N10/N21/N22/RDNA2/RDNA3/RDNA4/generic profiles, capability gates, policy overrides (`phoenix_arch=`), driver and PCI identity, logged requested/detected/active paths; shown per adapter by `biocompute_info`.
+- `apex_v42=1|2|3` (FP32 / mixed / packed FP16), leaving `apex_v4` (V4.1) unchanged as the reference.
+- GEMM V5 packed-FP16 family (`shaders/phoenix_gemm_f16.comp`): 23 built variants from a pruned 1,728-candidate space (tiles 32x32-128x256, 64/128/256 invocations, BK 16/32, folds 0/4/8/16/32/64, one experimental 128x256); fold outside the inner K loop.
+- Correctness-gated startup selection per GEMM shape (quick/standard/exhaustive, time budgets, numerical rejection, persistent cache with automatic invalidation, revalidation, forced-kernel rollback).
+- Graph V2: whole-step replay for mixed and packed FP16 with GPU-resident loss scaling, finite checks, skip-and-halve on overflow and in-graph mapped readback (one synchronous submission per step).
+- Checkpoint Engine V3: bounded chunked double-buffered streaming without the 1 GiB limit, VRAM snapshot or blocking host stream, ordered writer thread, compatible FNV-1a sidecars, fsync + atomic publication, stale-partial recovery, retention, separate timers.
+- `biocompute_phoenix_probe`: H2D/D2H/VRAM bandwidth and validated timing of every V5/V3 kernel on Sinclair shapes.
+- `tools/phoenix_kernels.py` (search space, pruning, generated tables) and `tools/phoenix_rga.py` (offline VGPR/LDS/occupancy/instruction-mix analysis); results in `docs/evidence/phoenix-rga-20261228.*`.
+- `Test-Apex42.cmd` / `tools/apex42.py`: `--quick`, `--model 54|147 --steps N`, `--dual`, `--tune`, `--full`, `--regression`, `--probe`; evidence ZIP with JSON, CSV and Markdown.
+- MFU reporting with two documented FLOP conventions against nominal peaks.
+- Tests: `apex_v42_end_to_end`, `phoenix_arch`, `phoenix_tools`, `apex42_runner`, `phoenix_probe`.
+
+Changed
+- Windows package workflow and packaging script include the V4.2 binaries, tools, tests and docs.
+
+Unchanged
+- V4.1 (`apex_v4`) behaviour and output (V4.2 FP32 and its checkpoints are bit-identical to V4.1 on software Vulkan), V2.2/V3/V3.1/RDNA4 paths, checkpoint and dataset formats.
+
+Not implemented in this candidate
+- Phoenix Attention, GEMM+bias+GELU / residual+LayerNorm / AdamW+packed-refresh fusions, CPU offload, adaptive recomputation, synchronized data-parallel training.
+
 ## v0.9.7.1 — Apex Tech V3.1: RDNA acceleration (hardware-test candidate)
 
 Physical RX 5700 XT validation: **not yet run.** Verified on software Vulkan and with AMD's offline gfx1010 compiler (RGA 2.12). See [docs/BIOCOMPUTE-V0971.md](docs/BIOCOMPUTE-V0971.md).

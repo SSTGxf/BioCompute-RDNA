@@ -7,15 +7,19 @@
   <img src="https://img.shields.io/badge/ARCH-RDNA%201-22c55e?style=for-the-badge" alt="ARCH RDNA 1" />
 </p>
 
-**Apex Tech 4.1 Alpha 1 · [RX 6950 XT and dual-GPU test instructions](docs/APEX41.md)**
+**Apex Tech 4.2 "Project Phoenix" · hardware-test candidate · [architecture, results and limitations](docs/APEX42-PHOENIX.md)**
 
-Windows with Visual Studio C++, Vulkan SDK, CMake and Python installed:
+One command on Windows (prebuilt package from the *BioCompute Windows hardware-test package* Actions artifact, or a source checkout with Visual Studio C++, Vulkan SDK, CMake and Python):
 
 ```powershell
-.\Test-Apex41.cmd --dual --steps 100
+.\Test-Apex42.cmd --quick
+.\Test-Apex42.cmd --model 54 --steps 100
+.\Test-Apex42.cmd --model 147 --steps 100
+.\Test-Apex42.cmd --dual --steps 100     # RX 6950 XT + RX 6700 XT, independent jobs
+.\Test-Apex42.cmd --full
 ```
 
-Omit `--dual` for a single RX 6950 XT. The paired test runs independent jobs on the RX 6950 XT and RX 6700 XT. Physical RDNA 2 validation is pending.
+V4.2 adds a capability-based architecture dispatcher (N10/N21/N22), the GEMM V5 packed-FP16 family with measured, correctness-gated kernel selection, whole-step graph replay for mixed and packed FP16 with GPU-resident loss scaling, and a bounded streaming checkpoint engine. **No V4.2 path has run on a physical Radeon yet**; software-Vulkan and offline-compiler (RGA) results are labelled as such. V4.1 remains selectable: [V4.1 RX 6950 XT and dual-GPU instructions](docs/APEX41.md), `Test-Apex41.cmd`.
 
 Independent Vulkan compute and language-model training research, focused on the AMD Radeon RX 5700 XT (Navi 10 / RDNA 1). BioCompute combines a native transformer training runtime, a Windows desktop control center and reproducible GPU compute benchmarks. Its first model target is Sinclair from BioLLM.
 
@@ -62,8 +66,8 @@ For single-configuration Linux builds use the executables directly under `build/
 
 | Component | Version / status |
 |---|---|
-| BioCompute | **v0.9.7.1** — hardware-test candidate |
-| Apex Tech | **V3.1** — opt-in; V3 and V2.2 retained as fallbacks |
+| BioCompute | **v0.9.8** — hardware-test candidate |
+| Apex Tech | **V4.2.0 Phoenix** — opt-in (`apex_v42`); V4.1, V3.1, V3 and V2.2 retained |
 | Control Center | **V1** — Windows UI packaged in CI |
 | Native Runtime API | **V1** — Python process/CLI interface |
 | Radeon RX 5700 XT | Primary physical research target |
@@ -90,6 +94,7 @@ These are documented development milestones, not a claim that each version has a
 
 | BioCompute version | Major changes |
 |---|---|
+| **v0.9.8 candidate** | Apex Tech V4.2 Phoenix: architecture dispatcher, GEMM V5 packed-FP16 family with measured selection, Graph V2 for FP16, Checkpoint Engine V3, hardware probe, one-command evidence package. [Notes](docs/APEX42-PHOENIX.md) |
 | **v0.9.7.1 candidate** | Apex Tech V3.1: packed-FP16 GEMMs, cooperative-matrix probe, barrier elision, Catalyst kernel profiles, Apex Compiler V1, Guard, Profiler V2, full Sinclair benchmark, one-command evidence ZIP. [Notes](docs/BIOCOMPUTE-V0971.md) |
 | **v0.9.7 candidate** | Apex Tech V3: register-blocked GEMM family, graph replay with tuning, whole-step graph, Apex Adaptive (Catalyst) sweeps, profiler report, single PowerShell hardware-test entry point. [Notes](docs/BIOCOMPUTE-V097.md) |
 | **v0.9.6 candidate** | Deep V2.2 attention/gradient fusion, forward/backward graph replay, split-K/ping-pong tuning, cached checkpoint streaming, adaptive precision and kernel diagnostics. [Notes](docs/BIOCOMPUTE-V096.md) |
@@ -215,6 +220,9 @@ Use the linked version-specific notes for exact arguments. No tool automatically
 
 ## Engineering documentation
 
+- [Apex Tech V4.2 — Project Phoenix (architecture, compatibility, methodology, limitations)](docs/APEX42-PHOENIX.md)
+- [Offline RGA analysis of all GEMM kernels, gfx1010/gfx1030/gfx1031](docs/evidence/phoenix-rga-20261228.md)
+- [Apex Tech V4.1 — RX 6950 XT and dual-GPU tests](docs/APEX41.md)
 - [BioCompute v0.9.7.1 — Apex Tech V3.1 and one-command hardware test](docs/BIOCOMPUTE-V0971.md)
 - [BioCompute v0.9.7 — Apex Tech V3 and physical test procedure](docs/BIOCOMPUTE-V097.md)
 - [BioCompute v0.9.4.1 — installation and native integration](docs/BIOCOMPUTE-V0941.md)
