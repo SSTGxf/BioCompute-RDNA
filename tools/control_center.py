@@ -42,6 +42,9 @@ class App:
         folder=Path(sys.executable).parent
         if getattr(sys,"frozen",False) and self.settings.build=="build" and (folder/"biocompute_apex_v2.exe").is_file():
             self.settings.build=str(folder)
+        source=Path(__file__).resolve().parents[1]/"build43"
+        if not getattr(sys,"frozen",False) and self.settings.build=="build" and (source/"Release"/"biocompute_apex_v2.exe").exists():
+            self.settings.build=str(source)
         self.modes=("Classic FP32","Supernova FP32","Supernova mixed","Supernova packed")
         mode=self.prefs.get("mode",self.modes[1])
         self.mode=tk.StringVar(value=mode if mode in self.modes else self.modes[1])

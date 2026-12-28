@@ -18,6 +18,7 @@ No hardware results have been recorded for this branch.
 | Test-Supernova.cmd --quick | 54M FP32, mixed and packed training including checkpoint validation |
 | Test-Supernova.cmd --ui | Original eight-tab Control Center V1 with Apex Tech options |
 | Test-Supernova.cmd --zero --zero-threads 4 | Compare CPU AdamW with GPU AdamW and resume the CPU path |
+| Test-Supernova.cmd --compare-v6 --steps 100 --repeats 3 | Alternate V5/V6 order for both half modes. Recommend V6 per mode only with three pairs, median gain of at least 3%, no skips or fallbacks and loss drift at most 0.05. No configuration changes are made. |
 | Test-Supernova.cmd --quick --v6 | Repeat with padded LDS half kernels |
 | Test-Supernova.cmd --quick --attention-replay | Reconstruct attention probabilities before gradient use |
 | Test-Supernova.cmd --trinity --primary 0 --secondary 1 | One FP32 model on two distinct local Vulkan adapters |

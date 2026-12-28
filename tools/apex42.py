@@ -29,6 +29,7 @@ import platform
 import re
 import shutil
 import statistics
+import math
 import subprocess
 import sys
 import tempfile
@@ -107,6 +108,18 @@ def choose(cards, primary, secondary, dual, allow_any):
     if dual and primary == secondary:
         raise ValueError("Paired test requires two distinct adapters")
     return primary, (secondary if dual else None)
+
+
+def compare_variants(base, trial):
+    if len(base) != len(trial) or not base:
+        raise ValueError("Paired samples required")
+    gain = statistics.median(b["end_to_end_tokens_per_second"] / a["end_to_end_tokens_per_second"]
+                             for a, b in zip(base, trial))
+    delta = max(abs(a[k]-b[k]) for a, b in zip(base, trial) for k in ("validation_loss","final_loss"))
+    valid = delta <= .05 and all(r.get("overflow_skips",0)==0 and r.get("precision_fallbacks",0)==0
+                                 for r in base + trial)
+    return {"median_paired_speedup": gain, "max_loss_delta": delta, "valid": valid,
+            "recommended": "v6" if valid and gain >= 1.03 and len(base)>=3 else "v5"}
 
 
 def file_digest(path):
@@ -251,6 +264,20 @@ class Runner:
                 raise ValueError(f"{label}: exit code {p.returncode}: " + scrub(log[-400:]))
             check_run(log, mode, steps, self.cards[index]["name"] if not self.args.tiny else None, allow_fallback, self.version)
             row, kernels = parse_metrics(log)
+            if self.supernova:
+                for key in ("final_loss", "validation_loss", "end_to_end_tokens_per_second"):
+                    if not math.isfinite(row.get(key, float("nan"))):
+                        raise ValueError(f"{label}: missing or nonfinite {key}")
+                if row["end_to_end_tokens_per_second"] <= 0:
+                    raise ValueError(f"{label}: invalid throughput")
+                if "zero_adam=1" in options and row.get("zero_transfer_bytes", 0) <= 0:
+                    raise ValueError("No Zero transfers observed")
+                if "trinity_peer=" in options and row.get("trinity_transfer_bytes", 0) <= 0:
+                    raise ValueError("No cooperative transfers observed")
+                if "gemm_v6=1" in options and row.get("gemm_v6") != 1:
+                    raise ValueError("Padded kernel mode missing")
+                if "attention_replay=1" in options and row.get("attention_replay_saved_bytes", 0) <= 0:
+                    raise ValueError("No attention buffers shared")
             for k in kernels:
                 k.update(label=label)
             with self.lock:
@@ -288,6 +315,23 @@ class Runner:
             return row, kept
         finally:
             shutil.rmtree(work, ignore_errors=True)
+
+    def compare_v6(self, steps, repeats):
+        # Alternate order to reduce bias from thermal drift and driver cache warming.
+        for mode in ("mixed32", "packed16"):
+            series = {False: [], True: []}
+            try:
+                for i in range(repeats):
+                    for padded in ((False, True) if i % 2 == 0 else (True, False)):
+                        self.args.v6 = padded
+                        label = f"{mode}_v{6 if padded else 5}_r{i+1}"
+                        row, _ = self.job(label, self.primary, mode, self.args.model, steps)
+                        series[padded].append(row)
+            finally:
+                self.args.v6 = False
+            self.report["tuning"][mode] = compare_variants(series[False], series[True])
+            if not self.report["tuning"][mode]["valid"]:
+                self.report["failures"].append(f"{mode}: numerical or overflow gate failed")
 
     def equivalence(self, steps, trinity):
         """Compare full weight and optimizer tensors, including deterministic resume."""
@@ -555,9 +599,15 @@ def main(argv=None):
     ap.add_argument("--v6", action="store_true", help="Padded LDS trial on half precision")
     ap.add_argument("--zero-threads", type=int, default=4)
     group = ap.add_mutually_exclusive_group()
+    group.add_argument("--compare-v6", action="store_true", help="Matched V5/V6 trials with numerical checks")
     group.add_argument("--zero", action="store_true", help="CPU AdamW equivalence and resume")
     group.add_argument("--trinity", action="store_true", help="Synchronous two-device FP32 equivalence and resume")
     args = ap.parse_args(argv)
+    if args.compare_v6 and (not args.supernova or any((args.dual,args.quick,args.full,args.tune,args.probe,
+                            args.fp32_only,args.regression,args.v6,args.model==350))):
+        ap.error("Use --compare-v6 in a separate Supernova half precision run")
+    if args.repeats is not None and args.repeats<1:
+        ap.error("Positive repeats required")
     if args.model==350:
         if not args.supernova or any((args.zero,args.trinity,args.v6,args.tiny,args.quick,args.dual,args.full,args.probe,args.regression,args.tune)):
             ap.error("350M is a separate Supernova FP32 capacity test")
@@ -591,6 +641,9 @@ def main(argv=None):
         steps = args.steps or (10 if args.quick else 100)
         repeats = args.repeats or (1 if args.quick or args.tiny else 3)
         did = False
+        if args.compare_v6:
+            runner.compare_v6(steps, repeats)
+            did = True
         if args.zero or args.trinity:
             runner.equivalence(steps, args.trinity)
             did = True

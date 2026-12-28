@@ -10,6 +10,14 @@ import apex42
 
 
 class SupernovaTests(unittest.TestCase):
+    def test_comparison(self):
+        base=dict(end_to_end_tokens_per_second=100, validation_loss=3, final_loss=3)
+        fast=dict(base,end_to_end_tokens_per_second=110)
+        for candidate, repeats, expected in ((fast,3,"v6"),(fast,1,"v5"),
+                (dict(fast,overflow_skips=1),3,"v5"),(dict(fast,final_loss=4),3,"v5"),(base,3,"v5")):
+            result=apex42.compare_variants([base]*repeats,[candidate]*repeats)
+            self.assertEqual(result["recommended"],expected)
+
     def test_modes(self):
         def fake_inventory(self):
             self.primary, self.secondary = 0, 1
