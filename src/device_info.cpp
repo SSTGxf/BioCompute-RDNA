@@ -7,6 +7,7 @@
 #include <iomanip>
 #include <sstream>
 #include <string>
+#include "phoenix_arch.hpp"
 int main(){
     VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="BioCompute 0.9.5.1";ai.apiVersion=VK_API_VERSION_1_1;
     uint32_t loader=VK_API_VERSION_1_0;auto enumerate=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(vkGetInstanceProcAddr(nullptr,"vkEnumerateInstanceVersion"));
@@ -44,6 +45,16 @@ int main(){
             VkPhysicalDeviceSubgroupSizeControlFeaturesEXT sf{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT};VkPhysicalDeviceFeatures2 ff{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};ff.pNext=&sf;vkGetPhysicalDeviceFeatures2(devs[i],&ff);
             VkPhysicalDeviceSubgroupSizeControlPropertiesEXT sp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES_EXT};VkPhysicalDeviceProperties2 xp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};xp.pNext=&sp;vkGetPhysicalDeviceProperties2(devs[i],&xp);
             std::cout<<"adapter_index="<<i<<" subgroup_size_control="<<sf.subgroupSizeControl<<" full_subgroups="<<sf.computeFullSubgroups<<" subgroup_min="<<sp.minSubgroupSize<<" subgroup_max="<<sp.maxSubgroupSize<<" subgroup_required_compute="<<bool(sp.requiredSubgroupSizeStages&VK_SHADER_STAGE_COMPUTE_BIT)<<"\n";
+        }
+        {   // Apex V4.2 Phoenix dispatcher view of this adapter (identity only; no device is created).
+            std::string note;auto prof=phoenix::detect(p.vendorID,p.deviceID,p.deviceName,"auto",note);
+            std::string pci="unavailable";
+            if(has(VK_EXT_PCI_BUS_INFO_EXTENSION_NAME)){VkPhysicalDevicePCIBusInfoPropertiesEXT bus{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PCI_BUS_INFO_PROPERTIES_EXT};VkPhysicalDeviceProperties2 bp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};bp.pNext=&bus;vkGetPhysicalDeviceProperties2(devs[i],&bp);std::ostringstream o;o<<std::hex<<std::setfill('0')<<std::setw(4)<<bus.pciDomain<<':'<<std::setw(2)<<bus.pciBus<<':'<<std::setw(2)<<bus.pciDevice<<'.'<<bus.pciFunction;pci=o.str();}
+            std::string drvName="unavailable",drvInfo="unavailable";uint32_t drvId=0;
+            if(api>=VK_API_VERSION_1_2){VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};VkPhysicalDeviceProperties2 dp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};dp.pNext=&drv;vkGetPhysicalDeviceProperties2(devs[i],&dp);drvId=drv.driverID;drvName=drv.driverName;drvInfo=drv.driverInfo;}
+            std::cout<<"adapter_index="<<i<<" phoenix_arch="<<prof.key<<" phoenix_detection="<<prof.detection<<" phoenix_gfx="<<prof.gfx<<" phoenix_cus="<<prof.cus
+                     <<" phoenix_nominal_fp32_tflops="<<prof.fp32Tflops<<" phoenix_nominal_fp16_tflops="<<prof.fp16Tflops<<" phoenix_nominal_memory_gbs="<<prof.memoryGBs
+                     <<" phoenix_infinity_cache_mib="<<prof.infinityCacheMiB<<" pci_location="<<pci<<" driver_id="<<drvId<<" driver_name=\""<<drvName<<"\" driver_info=\""<<drvInfo<<"\"\n";
         }
 #ifdef VK_KHR_cooperative_matrix
         bool cm=has(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
