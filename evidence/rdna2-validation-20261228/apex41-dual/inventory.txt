@@ -1,0 +1,34 @@
+adapter_index=0 device=AMD Radeon RX 6950 XT vendor=4098 device_id=29605 driver=8388961 api_version=4211003 native_fp16_available=1 memory_budget_available=1
+adapter_index=0 gpu_profile=generic device_uuid=000000002d0000000000000000000000 driver_uuid=414d442d57494e2d4452560000000000 negotiated_api=4206592 subgroup_size=64 subgroup_operations=1791 max_shared_bytes=32768 max_storage_bytes=4294967295 max_workgroup_invocations=1024
+adapter_index=0 subgroup_size_control=1 full_subgroups=1 subgroup_min=32 subgroup_max=64 subgroup_required_compute=1
+adapter_index=0 coop_m=16 coop_n=16 coop_k=16 coop_a=0 coop_b=0 coop_c=1 coop_result=1 coop_scope=3
+adapter_index=0 coop_m=16 coop_n=16 coop_k=16 coop_a=0 coop_b=0 coop_c=0 coop_result=0 coop_scope=3
+adapter_index=0 coop_m=16 coop_n=16 coop_k=16 coop_a=0 coop_b=0 coop_c=0 coop_result=0 coop_scope=3
+adapter_index=0 coop_m=16 coop_n=16 coop_k=16 coop_a=7 coop_b=7 coop_c=5 coop_result=5 coop_scope=3
+adapter_index=0 coop_m=16 coop_n=16 coop_k=16 coop_a=7 coop_b=7 coop_c=5 coop_result=5 coop_scope=3
+adapter_index=0 coop_m=16 coop_n=16 coop_k=16 coop_a=7 coop_b=3 coop_c=5 coop_result=5 coop_scope=3
+adapter_index=0 coop_m=16 coop_n=16 coop_k=16 coop_a=7 coop_b=3 coop_c=5 coop_result=5 coop_scope=3
+adapter_index=0 coop_m=16 coop_n=16 coop_k=16 coop_a=3 coop_b=7 coop_c=5 coop_result=5 coop_scope=3
+adapter_index=0 coop_m=16 coop_n=16 coop_k=16 coop_a=3 coop_b=7 coop_c=5 coop_result=5 coop_scope=3
+adapter_index=0 coop_m=16 coop_n=16 coop_k=16 coop_a=3 coop_b=3 coop_c=5 coop_result=5 coop_scope=3
+adapter_index=0 coop_m=16 coop_n=16 coop_k=16 coop_a=3 coop_b=3 coop_c=5 coop_result=5 coop_scope=3
+adapter_index=0 cooperative_matrix_headers=1 cooperative_matrix_feature=1 matrix_fp16_16x16x16_tuple=1
+adapter_index=0 heap=0 local=0 heap_bytes=34277949440 driver_budget_bytes=33472679936 process_usage_bytes=200704
+adapter_index=0 heap=1 local=1 heap_bytes=17163091968 driver_budget_bytes=16325505024 process_usage_bytes=0
+adapter_index=1 device=AMD Radeon RX 6700 XT vendor=4098 device_id=29663 driver=8388961 api_version=4211003 native_fp16_available=1 memory_budget_available=1
+adapter_index=1 gpu_profile=generic device_uuid=00000000060000000000000000000000 driver_uuid=414d442d57494e2d4452560000000000 negotiated_api=4206592 subgroup_size=64 subgroup_operations=1791 max_shared_bytes=32768 max_storage_bytes=4294967295 max_workgroup_invocations=1024
+adapter_index=1 subgroup_size_control=1 full_subgroups=1 subgroup_min=32 subgroup_max=64 subgroup_required_compute=1
+adapter_index=1 coop_m=16 coop_n=16 coop_k=16 coop_a=0 coop_b=0 coop_c=1 coop_result=1 coop_scope=3
+adapter_index=1 coop_m=16 coop_n=16 coop_k=16 coop_a=0 coop_b=0 coop_c=0 coop_result=0 coop_scope=3
+adapter_index=1 coop_m=16 coop_n=16 coop_k=16 coop_a=0 coop_b=0 coop_c=0 coop_result=0 coop_scope=3
+adapter_index=1 coop_m=16 coop_n=16 coop_k=16 coop_a=7 coop_b=7 coop_c=5 coop_result=5 coop_scope=3
+adapter_index=1 coop_m=16 coop_n=16 coop_k=16 coop_a=7 coop_b=7 coop_c=5 coop_result=5 coop_scope=3
+adapter_index=1 coop_m=16 coop_n=16 coop_k=16 coop_a=7 coop_b=3 coop_c=5 coop_result=5 coop_scope=3
+adapter_index=1 coop_m=16 coop_n=16 coop_k=16 coop_a=7 coop_b=3 coop_c=5 coop_result=5 coop_scope=3
+adapter_index=1 coop_m=16 coop_n=16 coop_k=16 coop_a=3 coop_b=7 coop_c=5 coop_result=5 coop_scope=3
+adapter_index=1 coop_m=16 coop_n=16 coop_k=16 coop_a=3 coop_b=7 coop_c=5 coop_result=5 coop_scope=3
+adapter_index=1 coop_m=16 coop_n=16 coop_k=16 coop_a=3 coop_b=3 coop_c=5 coop_result=5 coop_scope=3
+adapter_index=1 coop_m=16 coop_n=16 coop_k=16 coop_a=3 coop_b=3 coop_c=5 coop_result=5 coop_scope=3
+adapter_index=1 cooperative_matrix_headers=1 cooperative_matrix_feature=1 matrix_fp16_16x16x16_tuple=1
+adapter_index=1 heap=0 local=0 heap_bytes=34277949440 driver_budget_bytes=33472679936 process_usage_bytes=200704
+adapter_index=1 heap=1 local=1 heap_bytes=12868124672 driver_budget_bytes=12031590400 process_usage_bytes=0

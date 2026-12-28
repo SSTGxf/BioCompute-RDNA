@@ -1,0 +1,13 @@
+fast_path=1
+v22=1
+deep_v22=1
+accumulation=1
+decay=0.01
+clip=1
+pooled=1
+warmup=10
+schedule=100
+min_lr=3e-05
+interval=50
+graph_replay=1
+async_checkpoint=1
