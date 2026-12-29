@@ -3,7 +3,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/TYPE-Training-17b8a6?style=for-the-badge" alt="TYPE Training" />
   <img src="https://img.shields.io/badge/GPU-RX%205700%20XT-64748b?style=for-the-badge" alt="GPU RX 5700 XT" />
-  <img src="https://img.shields.io/badge/API-Vulkan-2563eb?style=for-the-badge" alt="API Vulkan" />
+  <img src="https://img.shields.io/badge/API-Vulkan%20%7C%20DirectX%2011-2563eb?style=for-the-badge" alt="API Vulkan and DirectX 11" />
   <img src="https://img.shields.io/badge/ARCH-RDNA%201%20%2F%202-22c55e?style=for-the-badge" alt="ARCH RDNA 1 and 2" />
 </p>
 
@@ -22,6 +22,25 @@ One command on Windows (prebuilt package from the *BioCompute Windows hardware-t
 V4.2 adds a capability-based architecture dispatcher (N10/N21/N22), the GEMM V5 packed-FP16 family with measured, correctness-gated kernel selection, whole-step graph replay for mixed and packed FP16 with GPU-resident loss scaling, and a bounded streaming checkpoint engine. **No V4.2 path has run on a physical Radeon yet**; software-Vulkan and offline-compiler (RGA) results are labelled as such. V4.1 remains selectable: [V4.1 RX 6950 XT and dual-GPU instructions](docs/APEX41.md), `Test-Apex41.cmd`.
 
 Independent Vulkan compute and language-model training research for AMD Radeon RDNA GPUs, with a native transformer runtime, Windows Control Center and reproducible benchmarks. Sinclair from [BioLLM](https://github.com/SSTGxf/BioLLM) is the primary model target.
+
+## DirectX 11 backend — Project Fermi v0.1 (hardware-test candidate)
+
+BioCompute now has a unified compute backend interface with a native **Direct3D 11** backend
+(feature level 11_0, HLSL cs_5_0) beside Vulkan, aimed first at legacy GPUs such as the
+GeForce GTX 570 (GF110). It ships in the same package: `biocompute_backend.exe` (no Vulkan,
+Python, CUDA or VC++ runtime needed), Fermi GEMM kernels F0–F9 with CPU-reference validation,
+a memory engine for 1280 MiB cards, Catalyst-compatible kernel tuning, Trinity worker profiles
+and a new **Backends / DX11** page in Control Center.
+
+```bat
+Test-DX11-Fermi.cmd          :: on the GTX 570 PC: detect GPU, validate, tune, full suite, 30 min stability
+Test-DX11-Fermi.cmd -Quick
+```
+
+**No DX11 path has run on a physical GPU yet.** Validation so far is offline (kernels executed
+via software Vulkan, MinGW build, live loopback Trinity) and CI (real Direct3D 11 code path on
+WARP, labelled software). Performance targets (150–1,000 GFLOP/s) are goals, not results.
+[Architecture, methodology, validation status and limitations](docs/DX11-FERMI-V01.md).
 
 ## Latest physical results — Apex V4.1
 
@@ -85,6 +104,7 @@ For single-configuration Linux builds use the executables directly under `build/
 | Native Runtime API | **V1** — Python process/CLI interface |
 | Radeon RX 5700 XT | Primary physical research target |
 | Radeon RX 9070 XT | Experimental candidate profile; physical validation pending |
+| DirectX 11 backend | **v0.1 Project Fermi** — hardware-test candidate; physical validation pending |
 | BioCompute v1.0 | Not released |
 
 | Area | Implemented in current source |

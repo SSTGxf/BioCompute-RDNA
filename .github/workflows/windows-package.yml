@@ -5,7 +5,7 @@ permissions:
 jobs:
   package:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -27,17 +27,63 @@ jobs:
       - name: Build native runtime, Control Center and package
         shell: pwsh
         run: ./tools/package_biocompute.ps1 -Output package -Zip
+      - name: DX11 backend tests on WARP (software adapter, explicitly labelled; not hardware evidence)
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C Release -R "^(backend_|dx11_tools)" --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "DX11 backend tests failed" }
+      - name: Compile the standard Catalyst search space with the HLSL compiler (cs_5_0, informational)
+        continue-on-error: true
+        timeout-minutes: 30
+        shell: pwsh
+        run: |
+          ./package/biocompute_backend.exe compile --backend dx11 --adapter warp --allow-software --level standard | Select-String -NotMatch "^BCJSON"
+          if ($LASTEXITCODE -ne 0) { throw "HLSL compilation failed for part of the search space" }
+      - name: GTX 570 launcher smoke on WARP (software; exercises the script, not the GPU)
+        shell: pwsh
+        run: |
+          Push-Location package-dx11
+          ./Test-DX11-Fermi.cmd -CiSoftwareSmoke -Quick -Shapes "64x64x64,96x80x72" -StressMinutes 0.2
+          $code = $LASTEXITCODE
+          Pop-Location
+          $zip = Get-ChildItem package-dx11/fermi-evidence-*.zip | Select-Object -First 1
+          if (-not $zip) { throw "launcher produced no evidence zip" }
+          Get-Content (Get-ChildItem package-dx11/fermi-evidence-*/SUMMARY.md | Select-Object -First 1)
+          if ($code -ne 0) { throw "launcher smoke failed ($code failing steps)" }
+          New-Item -ItemType Directory -Force ci-evidence | Out-Null
+          Move-Item package-dx11/fermi-evidence-* ci-evidence/
       - name: Check package contents
         shell: pwsh
         run: |
-          foreach ($f in @("biocompute_apex_v2.exe","biocompute_phoenix_probe.exe","p5_64x64_t128_k16_f16.spv","phoenix_step.spv","Test-Apex42.cmd","tools/apex42.py","tools/phoenix_kernels.py","biocompute_apex_v3_gemm.exe","biocompute_info.exe","apex_v3_gemm_128x128.spv","apex_v3_optimizer.spv","apex_v31_f16_128x128_acc16.spv","BioCompute-Control-Center.exe","tools/run_apex_v31_hardware_tests.ps1","tools/sinclair_benchmark.py","tools/apex_compiler.py","tools/glslc.exe","tests/test_apex_v31.py","shaders/apex_v31_gemm_f16.comp","SOURCE_COMMIT.txt","BUILD_INFO.txt")) {
+          foreach ($f in @("biocompute_apex_v2.exe","biocompute_phoenix_probe.exe","p5_64x64_t128_k16_f16.spv","phoenix_step.spv","Test-Apex42.cmd","tools/apex42.py","tools/phoenix_kernels.py","biocompute_apex_v3_gemm.exe","biocompute_info.exe","apex_v3_gemm_128x128.spv","apex_v3_optimizer.spv","apex_v31_f16_128x128_acc16.spv","BioCompute-Control-Center.exe","tools/run_apex_v31_hardware_tests.ps1","tools/sinclair_benchmark.py","tools/apex_compiler.py","tools/glslc.exe","tests/test_apex_v31.py","shaders/apex_v31_gemm_f16.comp","SOURCE_COMMIT.txt","BUILD_INFO.txt","biocompute_backend.exe","Test-DX11-Fermi.cmd","tools/run_fermi_hardware_tests.ps1","tools/catalyst_dx11.py","tools/trinity_bridge.py","tools/dx11_panel.py","docs/DX11-FERMI-V01.md","shaders/dx11/fermi_gemm_rb.hlsl")) {
             if (-not (Test-Path (Join-Path package $f))) { throw "Missing from package: $f" }
           }
           Get-Content package/SOURCE_COMMIT.txt
           Get-Content package/BUILD_INFO.txt
           if ((Get-Content package/SOURCE_COMMIT.txt) -match "uncommitted") { throw "CI package must come from a clean tree" }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem -Path (Join-Path $vs "VC\Tools\MSVC") -Recurse -Filter dumpbin.exe | Where-Object { $_.FullName -match "Hostx64\\x64" } | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin not found" }
+          $imports = (& $dumpbin.FullName /dependents package/biocompute_backend.exe) -join "`n"
+          $imports
+          if ($imports -match "(?i)vulkan-1\.dll|vcruntime|msvcp") { throw "biocompute_backend.exe must not depend on Vulkan or the VC++ runtime" }
       - uses: actions/upload-artifact@v4
         with:
           name: BioCompute-ApexV4.2-Phoenix-hardware-test-package
           path: package/
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BioCompute-DX11-Fermi-hardware-test-package
+          path: package-dx11/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BioCompute-DX11-CI-software-evidence
+          path: |
+            ci-evidence/
+            build/Testing/Temporary/LastTest.log
+            build/dx11-bench-smoke/
+          if-no-files-found: warn

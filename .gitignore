@@ -11,3 +11,4 @@ __pycache__/
 /control-41/
 /pair-test-1000/
 !evidence/**/*.log
+/build-win/

@@ -2,6 +2,45 @@
 
 Development milestones. Physical-GPU status is stated explicitly for each entry.
 
+## DX11 v0.1 — "Project Fermi" unified backend and native DirectX 11 (hardware-test candidate)
+
+Physical validation on the GTX 570 (or any GPU through Direct3D 11): **not yet run.** Verified
+offline (HLSL kernels executed via glslang SPIR-V on lavapipe, CPU reference backend, MinGW
+cross-compile, live loopback Trinity, all 819 standard tuning configurations executed) and in
+CI (Direct3D 11 on WARP, labelled software; this found and fixed a GELU NaN overflow).
+See [docs/DX11-FERMI-V01.md](docs/DX11-FERMI-V01.md).
+
+Added
+- Unified `ComputeBackend` interface (`src/backend/`): adapter and capability discovery,
+  automatic/manual backend and explicit adapter selection, buffers, async readback, dispatch,
+  synchronisation, GPU timing, memory statistics; CPU reference and portable Vulkan
+  (run-time loader) implementations.
+- Native Direct3D 11 backend: DXGI enumeration, FL 11_0, run-time `cs_5_0` compilation with
+  bytecode cache, raw SRV/UAV buffers, dynamic constants, staging pool, timestamp/disjoint
+  queries, hazard unbinding, TDR-safe dispatch chunking, device-removal recovery, refusal of
+  WARP/Basic Render Driver without `--allow-software`.
+- Fermi Kernel Engine V1 (`shaders/dx11/`): F0 reference, F1–F3 tiled, F4–F8 register-blocked
+  template (vector loads, unrolling, double buffering, fused bias + ReLU/GELU), F9 per-shape
+  selection from the tuning cache or validated built-ins; NaN-poisoned CPU-reference gate.
+- Memory engine: budget ceiling (1024 MiB default), pooled reuse, tag tracking, eviction and
+  failure recovery, peak reporting, host offload, budget-aware chunked GEMM.
+- `biocompute_backend` CLI: list, validate, gemm, bench (quick/standard/fermi suites; JSON,
+  CSV, Markdown), tune, candidate, space, compile, stress, memtest.
+- `tools/catalyst_dx11.py` (process-isolated, correctness/stability/speed/reproducibility-gated
+  search; shared kernel cache; Catalyst app-benchmark plans), `tools/trinity_bridge.py`
+  (locally approved worker profiles, discovery, remote runs, cancel, retry, result sync,
+  scheduled-task instructions), Control Center **Backends / DX11** page.
+- `Test-DX11-Fermi.cmd` launcher and slim **BioCompute-DX11-Fermi-hardware-test-package**
+  artifact; Windows CI runs the D3D11 path on WARP, compiles the standard search space with the
+  HLSL compiler and smoke-tests the launcher; Linux CI runs the kernels on lavapipe and live
+  Trinity tests.
+- BioLLM operator interface (`src/backend/ops.hpp`); only GEMM + fused bias/activation is
+  implemented, everything else is reported as planned.
+
+Unchanged
+- Apex Vulkan runtime, executables, shaders, checkpoints and existing tests
+  (`BIOCOMPUTE_APEX_VULKAN`, default ON, wraps them without modification).
+
 ## v0.9.8 — Apex Tech V4.2.0 "Project Phoenix" (hardware-test candidate)
 
 Physical validation on RX 5700 XT, RX 6700 XT and RX 6950 XT: **not yet run.** Verified on

@@ -1,0 +1,15 @@
+# Embeds the DX11 HLSL kernel sources into the binary as raw string literals.
+# Usage: cmake -DSRC_DIR=<shaders/dx11> -DOUT=<file.inc> -DFILES="a;b" -P EmbedHlsl.cmake
+set(content "// Generated from shaders/dx11 by cmake/EmbedHlsl.cmake. Do not edit.\nstatic const EmbeddedSource kHlslSources[] = {\n")
+foreach(F ${FILES})
+  file(READ "${SRC_DIR}/${F}" TEXT)
+  string(FIND "${TEXT}" ")BCHLSL" BAD)
+  if(NOT BAD EQUAL -1)
+    message(FATAL_ERROR "${F} contains the raw-string delimiter")
+  endif()
+  string(APPEND content "  {\"${F}\", R\"BCHLSL(${TEXT})BCHLSL\"},\n")
+endforeach()
+string(APPEND content "};\n")
+file(WRITE "${OUT}.tmp" "${content}")
+file(COPY_FILE "${OUT}.tmp" "${OUT}" ONLY_IF_DIFFERENT)
+file(REMOVE "${OUT}.tmp")
