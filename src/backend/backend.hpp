@@ -86,6 +86,9 @@ struct DispatchTiming {
     double gpu_ms = std::numeric_limits<double>::quiet_NaN();  // NaN: no valid GPU timing
     bool disjoint = false;    // timestamp frequency changed; sample must be discarded
     uint32_t dispatches = 0;
+    double host_ms = std::numeric_limits<double>::quiet_NaN();  // idle GPU -> completion event, host clock
+    double raw_timestamp_ms = std::numeric_limits<double>::quiet_NaN();
+    const char* source = "gpu-timestamp";  // or "host-event" when timestamps were implausible
 };
 
 struct MemoryStats {

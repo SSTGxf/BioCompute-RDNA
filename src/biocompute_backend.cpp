@@ -248,7 +248,9 @@ struct CaseResult {
     Summary gpu, wall, e2e;
     double upload_ms = NAN, download_ms = NAN, gflops = NAN, gflops_p90 = NAN, pct_peak = NAN, transfer_overhead_ms = NAN;
     uint64_t peak_mem = 0;
-    uint32_t repeats = 0, disjoint_discarded = 0, dispatches = 0;
+    uint32_t repeats = 0, disjoint_discarded = 0, dispatches = 0, host_event_samples = 0;
+    double raw_timestamp_ms_median = NAN;
+    std::string timing_source = "gpu-timestamp";
 };
 
 struct Buffers {
@@ -314,13 +316,21 @@ CaseResult run_case(ComputeBackend& be, const KernelConfig& cfg, const HostMatri
     }
     const uint32_t warm = est * o.warmup > budgetMs / 2 ? 1 : o.warmup;
     for (uint32_t i = 0; i < warm; ++i) be.gemm(g, cfg, o.policy);
-    std::vector<double> gpu, wall;
+    std::vector<double> gpu, wall, rawTs;
     for (uint32_t i = 0; i < reps; ++i) {
         auto w0 = Clock::now();
         DispatchTiming t = be.gemm(g, cfg, o.policy);
         wall.push_back(std::chrono::duration<double, std::milli>(Clock::now() - w0).count());
         if (t.disjoint) { ++r.disjoint_discarded; continue; }
+        if (std::string(t.source) == "host-event") ++r.host_event_samples;
+        if (std::isfinite(t.raw_timestamp_ms)) rawTs.push_back(t.raw_timestamp_ms);
         gpu.push_back(t.gpu_ms);
+    }
+    if (!rawTs.empty()) r.raw_timestamp_ms_median = summarize(rawTs).median;
+    if (r.host_event_samples) {
+        r.timing_source = r.host_event_samples == gpu.size() ? "host-event" : "mixed";
+        r.note = "GPU timestamps implausible on this driver for " + std::to_string(r.host_event_samples) + "/" + std::to_string(gpu.size()) +
+                 " samples; time from host event-query sync (upper bound, includes submission latency)";
     }
     // Re-check the output of the last timed call: an intermittent race or a fault under sustained
     // load must not hide behind a correct first run.
@@ -334,6 +344,13 @@ CaseResult run_case(ComputeBackend& be, const KernelConfig& cfg, const HostMatri
     const double ref = r.gpu.n ? r.gpu.median : r.wall.median;
     if (!r.gpu.n) r.note = "no valid GPU timestamps; GFLOP/s from host wall time";
     r.gflops = flops / (ref * 1e6);
+    // Physical sanity: never report or cache more than the device can do.
+    if (!std::isfinite(r.gflops) || r.gflops > 200000.0 || (peak > 0 && r.gflops > peak * 1.15)) {
+        r.status = "timing-invalid";
+        r.note = "measured " + std::to_string(r.gflops) + " GFLOP/s exceeds " + (peak > 0 ? "the stated peak" : "any plausible device") +
+                 " (median " + std::to_string(ref) + " ms); timing rejected. " + r.note;
+        return r;
+    }
     r.gflops_p90 = r.gpu.n ? flops / (r.gpu.p10 * 1e6) : NAN;  // 90th percentile throughput = 10th percentile time
     if (peak > 0) r.pct_peak = 100.0 * r.gflops / peak;
     if (measure_e2e) {
@@ -368,7 +385,8 @@ void write_case(Json& j, const CaseResult& r) {
         .kv("wall_ms_median", r.wall.n ? r.wall.median : NAN)
         .kv("end_to_end_ms_median", r.e2e.n ? r.e2e.median : NAN).kv("end_to_end_ms_p90", r.e2e.n ? r.e2e.p90 : NAN)
         .kv("upload_ms", r.upload_ms).kv("download_ms", r.download_ms).kv("transfer_overhead_ms", r.transfer_overhead_ms)
-        .kv("gflops", r.gflops).kv("gflops_p90", r.gflops_p90).kv("percent_of_peak", r.pct_peak).kv("peak_memory_bytes", r.peak_mem)
+        .kv("timing_source", r.timing_source).kv("host_event_samples", r.host_event_samples)
+        .kv("raw_timestamp_ms_median", r.raw_timestamp_ms_median).kv("gflops", r.gflops).kv("gflops_p90", r.gflops_p90).kv("percent_of_peak", r.pct_peak).kv("peak_memory_bytes", r.peak_mem)
         .end_object();
 }
 
@@ -718,6 +736,8 @@ int cmd_tune(const Options& o) {
     auto be = open_backend(o, log);
     auto shapes = shapes_or(o, {"1024x1024x1024", "1024x640x640", "1024x2560x640", "2048x2048x2048"});
     auto space = tuning_space(o.level, be->capabilities());
+    std::string tunePeakSource = o.peakSource;
+    const double tunePeak = o.peak > 0 ? o.peak : nominal_peak(be->adapter(), tunePeakSource);  // sanity cap only
     TuningCache cache;
     const std::string path = o.tuningCache.empty() ? (fs::path(be->adapter().backend == BackendKind::Cpu ? "." : default_cache_dir()) / "kernel-cache.tsv").string() : o.tuningCache;
     cache.load(path);
@@ -739,7 +759,7 @@ int cmd_tune(const Options& o) {
         j.begin_object().kv("m", s.m).kv("n", s.n).kv("k", s.k).key("candidates").begin_array();
         for (auto& k : space) {
             CaseResult r;
-            try { r = run_case(*be, k, in, o.act, true, measure, o.peak, false); }
+            try { r = run_case(*be, k, in, o.act, true, measure, tunePeak, false); }
             catch (const DeviceLost& e) {
                 ++lostEvents; r.shape = s; r.kernel = k.id; r.config = k.canonical(); r.status = "device-lost"; r.note = e.what();
                 std::string why; be->recover(why);

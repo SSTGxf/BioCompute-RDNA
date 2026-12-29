@@ -14,6 +14,21 @@ One BioCompute, multiple backends: the DX11 backend is a component of this repos
 of the existing package, not a separate product. The Apex Vulkan runtime (V4.2 Phoenix, V4.1,
 V3.1 …), its executables, shaders, checkpoints and tests are unchanged.
 
+## First physical run (GTX 570, driver 388.13, 2026-12-28)
+
+Partial, operator-reported from a screenshot. Full evidence zip not yet returned.
+
+- Direct3D 11 selected `NVIDIA GeForce GTX 570` (adapter 1); software adapters were not used.
+- **CPU-reference validation and memory tests passed on the physical GPU**, including the
+  row-chunked TDR path (5 dispatches). DirectCompute execution on the GTX 570 is established.
+- **GPU timestamp queries do not bracket compute work on this driver**: a 1024³ GEMM
+  reported 0–1 timer ticks, which gave `inf` and 67,108,864 GFLOP/s. No throughput from that
+  run is valid. Fix: every timed call now also waits on an event query (signalled after all
+  earlier GPU work completes). Timestamps that don't fit that host-measured time are discarded,
+  and the host time is used, labelled `timing_source: host-event` (an upper bound on GPU time,
+  including submission latency). Any result above the stated peak is rejected (`timing-invalid`)
+  and never cached.
+
 ## Run it on the GTX 570 node
 
 From the **BioCompute-DX11-Fermi-hardware-test-package** Actions artifact (or the full
@@ -80,7 +95,7 @@ performance path.
 | Buffers and views | raw (`ByteAddressBuffer`) buffers with SRV/UAV views, so kernels can use 16-byte `Load4` |
 | Constants | one dynamic constant buffer, `WRITE_DISCARD` per dispatch |
 | Hazards | all CS SRV/UAV slots cleared before binding and after each call; output aliasing an input is rejected |
-| GPU timing | `TIMESTAMP_DISJOINT` + two `TIMESTAMP` queries bracketing all dispatches of one call; disjoint samples discarded |
+| GPU timing | `TIMESTAMP_DISJOINT` + two `TIMESTAMP` queries, checked against a host-timed event query (GPU idle -> completion); implausible timestamps (seen on GTX 570 / 388.13) fall back to the host event time, labelled per result; disjoint samples discarded |
 | Staging and readback | persistent staging pool (upload and readback), reuse gated by event queries; `download_async` / `readback_ready` / `readback_take` |
 | Persistent allocation | memory engine pool (below); buffers recycled across calls |
 | Device removal | `DXGI_ERROR_DEVICE_REMOVED/RESET/HUNG` mapped to `DeviceLost` with `GetDeviceRemovedReason`; `recover()` recreates the device on the same adapter, invalidates every pre-loss buffer handle and reuses cached bytecode; buffers created afterwards work (unit-tested after the independent review found they did not). Benchmarks record the event, mark the case and continue; not yet exercised by a real TDR |

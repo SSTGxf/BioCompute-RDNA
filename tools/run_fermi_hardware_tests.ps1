@@ -99,7 +99,7 @@ Step "01-validate" (@("validate") + $dev + @("--out", (Join-Path $out "validate"
 Step "02-memtest" (@("memtest") + $dev + @("--out", (Join-Path $out "memtest"))) | Out-Null
 if (-not $SkipTune) {
     $tuneShapes = if ($Shapes) { $Shapes } else { "1024x1024x1024,2048x2048x2048,1024x640x640,1024x2560x640,1023x1025x1027,4096x4096x4096" }
-    Step "03-tune" (@("tune", "--level", $TuneLevel, "--repeats", "7", "--tuning-cache", $cache, "--shapes", $tuneShapes) + $dev + @("--out", (Join-Path $out "tune"))) | Out-Null
+    Step "03-tune" (@("tune", "--level", $TuneLevel, "--repeats", "7", "--tuning-cache", $cache, "--shapes", $tuneShapes) + $dev + $peak + @("--out", (Join-Path $out "tune"))) | Out-Null
 }
 $suite = if ($Quick) { "quick" } else { "fermi" }
 $shapeArgs = if ($Shapes) { @("--shapes", $Shapes) } else { @() }

@@ -265,6 +265,9 @@ public:
             Dx11Backend* self; bool* begun;
             ~Cleanup() { self->unbind(); if (*begun) self->ctx_->End(self->qDisjoint_.get()); }
         } cleanup{this, &begun};
+        // Drain earlier work (uploads) so the host clock below starts with an idle GPU.
+        if (ts) drain();
+        const auto hostStart = std::chrono::steady_clock::now();
         if (ts) { ctx_->Begin(qDisjoint_.get()); begun = true; ctx_->End(qStart_.get()); }
 
         ctx_->CSSetShader(cs, nullptr, 0);
@@ -299,13 +302,27 @@ public:
             ctx_->End(qEnd_.get());
             ctx_->End(qDisjoint_.get());
             begun = false;
+            // Event query: signalled only after all preceding GPU work has completed.
+            ctx_->End(qSync_.get());
+            ctx_->Flush();
+            BOOL done = FALSE;
+            wait(qSync_.get(), &done, sizeof done, true);
+            t.host_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - hostStart).count();
             UINT64 a = 0, b = 0;
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
             wait(qDisjoint_.get(), &dj, sizeof dj);
             wait(qStart_.get(), &a, sizeof a);
             wait(qEnd_.get(), &b, sizeof b);
             t.disjoint = dj.Disjoint != FALSE;
-            if (!t.disjoint && dj.Frequency && b >= a) t.gpu_ms = double(b - a) * 1000.0 / double(dj.Frequency);
+            if (!t.disjoint && dj.Frequency && b >= a) t.raw_timestamp_ms = double(b - a) * 1000.0 / double(dj.Frequency);
+            // Some drivers (observed: GeForce GTX 570, driver 388.13) return timestamps that do
+            // not bracket compute work: a few ticks for a multi-millisecond GEMM. Such samples
+            // fall back to the host event time, which is an upper bound (includes submission).
+            const double g = t.raw_timestamp_ms;
+            const bool implausible = !std::isfinite(g) || g > t.host_ms * 1.05 + 0.05 ||
+                                     (t.host_ms >= 0.5 && g < 0.2 * t.host_ms) || (t.host_ms >= 0.05 && g < 0.002);
+            if (!implausible) t.gpu_ms = g;
+            else if (!t.disjoint) { t.gpu_ms = t.host_ms; t.source = "host-event"; }
         }
         check_removed("dispatch");
         return t;
@@ -550,12 +567,19 @@ private:
         ctx_->CSSetShaderResources(0, 3, nsrv);
         ctx_->CSSetUnorderedAccessViews(0, 1, &nuav, nullptr);
     }
-    void wait(ID3D11Asynchronous* q, void* out, UINT size) {
+    void drain() {
+        ctx_->End(qSync_.get());
+        ctx_->Flush();
+        BOOL done = FALSE;
+        wait(qSync_.get(), &done, sizeof done, true);
+    }
+    void wait(ID3D11Asynchronous* q, void* out, UINT size, bool spin = false) {
         const auto t0 = std::chrono::steady_clock::now();
         for (;;) {
             HRESULT hr = ctx_->GetData(q, out, size, 0);
             if (hr == S_OK) return;
             check(hr, "GetData");
+            if (spin) continue;  // tight poll for timing; no yield latency
             if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(60)) {
                 check_removed("query wait");
                 throw DeviceLost("GPU query did not complete within 60 s");

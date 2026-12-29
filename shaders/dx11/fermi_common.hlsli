@@ -32,13 +32,22 @@ BC_BIND(4) cbuffer GemmParams : register(b0)
     uint gVecB;     // 1: N % 4 == 0, rows of B may be read with Load4
 };
 
+// Real branches, not "?:": HLSL evaluates both operands of the conditional operator, so a
+// ternary-guarded load still reads out of bounds (harmless on D3D11 raw buffers, which return 0,
+// but a crash on Vulkan without robustness; found as an intermittent lavapipe segfault).
 float bc_load_a(uint r, uint k)
 {
-    return (r < gM && k < gK) ? asfloat(gA.Load((r * gK + k) << 2)) : 0.0f;
+    float v = 0.0f;
+    [branch] if (r < gM && k < gK)
+        v = asfloat(gA.Load((r * gK + k) << 2));
+    return v;
 }
 float bc_load_b(uint k, uint c)
 {
-    return (k < gK && c < gN) ? asfloat(gB.Load((k * gN + c) << 2)) : 0.0f;
+    float v = 0.0f;
+    [branch] if (k < gK && c < gN)
+        v = asfloat(gB.Load((k * gN + c) << 2));
+    return v;
 }
 // Four consecutive A elements of row r starting at k (k % 4 == 0). Vector path only when the
 // whole quad is in range and rows are 16-byte aligned; otherwise guarded scalar loads.
