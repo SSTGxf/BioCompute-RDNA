@@ -635,7 +635,8 @@ public:
     uint64_t graphRecordCount()const{return graphRecords;}
     uint64_t graphReplayCount()const{return graphReplays;}
     void runGraph(uint64_t key,const std::function<void()>& record){
-        req(graphDescriptors&&reuseDescriptors&&!profileGpu&&!profileKernels,"Graph mode requires pinned descriptors and no profiling");
+        // Not both profilers at once: kernel timestamps are collected on the recorded pass only.
+        req(graphDescriptors&&reuseDescriptors&&!(profileGpu&&profileKernels),"Graph mode requires pinned descriptors and not both profilers");
         VkCommandBuffer normal=cmd;auto it=graphs.find(key);
         try{
             if(it==graphs.end()){
@@ -668,11 +669,12 @@ public:
     void uploadAsyncGroup(const std::vector<std::pair<size_t,const Vec*>>& items,bool small){
         VkDeviceSize bytes=0;req(!items.empty(),"Empty async upload");
         for(const auto& item:items){auto n=item.second->size()*4;req(n&&n==bufs.at(item.first).size&&n<=bufs.at(stage).size-bytes&&!bufs.at(item.first).map,"Async upload mismatch");bytes+=n;}
-        if(small)req(bytes<=16384,"Small upload capacity");
+        // 64 KiB: the per-step control upload scales with R=B*T; 16 KiB capped batches at 24.
+        if(small)req(bytes<=65536,"Small upload capacity");
         auto& slot=asyncSlots[asyncIndex++%asyncSlots.size()];
         if(slot.pending){ck(vkWaitForFences(dev,1,&slot.fence,VK_TRUE,UINT64_MAX),"async slot wait");slot.pending=false;}
         if(!slot.command){
-            slot.staging=alloc(small?16384:bufs.at(stage).size,true);
+            slot.staging=alloc(small?65536:bufs.at(stage).size,true); // matches the raised small-upload cap
             VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
             ca.commandPool=pool;ca.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ca.commandBufferCount=1;
             ck(vkAllocateCommandBuffers(dev,&ca,&slot.command),"async command");

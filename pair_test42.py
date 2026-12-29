@@ -8,6 +8,12 @@ are tested with packed16, plus an fp32 fallback arm for the secondary.
 A: 1,000-step packed16 solo on each card.
 B: 1,000-step simultaneous pair, packed16 on both cards.
 C: 1,000-step simultaneous pair, packed16 primary + fp32 secondary.
+
+Usage: python pair_test42.py [batch]
+  batch defaults to 8 (the historical 41k/52k benchmark, output dir
+  pair-test42-1000). Larger batches (up to 32) measure batch headroom and
+  write to pair-test42-b<N>-1000; validation loss is reported per run and
+  must stay at or below the batch-8 figure to count as "kept".
 """
 import re
 import subprocess
@@ -22,8 +28,10 @@ from apex41 import synthetic_corpus  # noqa: E402
 
 BUILD = REPO / "build42"
 EXE = BUILD / "biocompute_apex_v2.exe"
-OUT = ROOT / "repo" / "pair-test42-1000"
-MODEL = ["8", "128", "640", "10", "10", "8000"]
+BATCH = sys.argv[1] if len(sys.argv) > 1 else "8"
+assert BATCH.isdigit() and 1 <= int(BATCH) <= 32, "batch must be 1..32"
+OUT = ROOT / "repo" / ("pair-test42-1000" if BATCH == "8" else f"pair-test42-b{BATCH}-1000")
+MODEL = [BATCH, "128", "640", "10", "10", "8000"]
 STEPS = 1000
 OUT.mkdir(exist_ok=True)
 
@@ -53,7 +61,8 @@ def parse(label):
     prec = (re.search(r"v4_effective_precision=(\w+)", log) or [None, "?"])[1]
     arch = (re.search(r"phoenix_arch=(\w+)", log) or [None, "?"])[1]
     e2e, tps = g("end_to_end_tokens_per_second"), g("v4_train_tps")
-    print(f"{label}: arch={arch} precision={prec} e2e={e2e} train_tps={tps}", flush=True)
+    val = g("validation_loss")
+    print(f"{label}: arch={arch} precision={prec} e2e={e2e} train_tps={tps} validation_loss={val}", flush=True)
     return float(e2e) if e2e else 0.0
 
 

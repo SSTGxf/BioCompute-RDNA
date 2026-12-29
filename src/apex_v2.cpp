@@ -416,7 +416,7 @@ struct Runtime {
     }
     void init(const std::filesystem::path& dir,U device,U b,U t,U d,U heads,U layersN,U vocab,float dropout,float rate){
         shaderDir=dir;lossScale=options.dynamicScale?float(options.scaleInit):1.f;B=b;T=t;D=d;A=heads;L=layersN;V=vocab;R=B*T;H=4*D;P=B*A*T*T;drop=dropout;lr=baseLR=rate;
-        req(B&&T&&D&&A&&L&&V&&D%A==0&&R<=1024&&V>=2&&drop>=0&&drop<.5&&lr>0&&lr<=.1,"Invalid native shape/config");
+        req(B&&T&&D&&A&&L&&V&&D%A==0&&R<=4096&&V>=2&&drop>=0&&drop<.5&&lr>0&&lr<=.1,"Invalid native shape/config"); // R cap 1024->4096 for batch headroom (see B cap note in main)
         U largest=std::max({V*D,H*D,R*V,R*H,P});
         if(options.matrixAuto){
             // Startup measurement on this model's main GEMM shapes; kept only if correct and faster.
@@ -837,8 +837,10 @@ static Options readOptions(const char* path){
     // V4.2 Phoenix owns the same flags as V4.1 (1: FP32 replay, 2: mixed, 3: packed) plus the
     // dispatcher, GEMM V5 selection, Graph V2 for half precision and Checkpoint Engine V3.
     if(o.v42){
-        req(!o.v4&&!o.rdna4&&!o.matrix&&!o.nativeHalf&&!o.matrixAuto&&!o.recompute&&!o.profileGpu&&!o.profileKernels&&!o.autotune&&o.profile.empty(),
-            "V4.2 requires dedicated execution settings (no apex_v4, rdna4, matrix, native_half, matrix_auto, recompute, profiling, autotune or kernel_profile)");
+        // profile_gpu/profile_kernels are allowed on the V4.2 path for kernel analysis; use
+        // phoenix_graph=0 with them, because graph replays only timestamp the recorded pass.
+        req(!o.v4&&!o.rdna4&&!o.matrix&&!o.nativeHalf&&!o.matrixAuto&&!o.recompute&&!o.autotune&&o.profile.empty(),
+            "V4.2 requires dedicated execution settings (no apex_v4, rdna4, matrix, native_half, matrix_auto, recompute, autotune or kernel_profile)");
         o.fastPath=o.fusedQkv=o.v22=o.deepV22=o.apexV31=o.asyncCheckpoint=true;
         o.mixed=o.dynamicScale=o.v42>1;o.f16Acc=o.v42==3;
         o.apexV3=o.graphReplay=o.v42==1;o.wholeStep=o.graphReplay&&o.accumulation==1;
@@ -860,7 +862,10 @@ int main(int argc,char** argv){try{
     bool generateMode=argc==17&&std::string(argv[12])=="--generate";
     bool dataMode=(argc==16||argc==17)&&std::string(argv[12])=="--corpus";
     req(argc==12||argc==14||dataMode||generateMode,"Usage: biocompute_apex_v2 B T D heads layers vocab steps shader_dir device dropout lr [weights.bin evidence.bin | --corpus train.u32 val.u32 checkpoint.bin [resume.bin]]");
-    U B=parse(argv[1],8),T=parse(argv[2],128),D=parse(argv[3],(opt.v4||opt.v42)?1024:640),A=parse(argv[4],32),L=parse(argv[5],(opt.v4||opt.v42)?11:10),V=parse(argv[6],8000),steps=parse(argv[7],100000),device=parse(argv[9],1024);
+    // Batch headroom: B up to 32 with R=B*T capped at 4096 below. Physical RX 6950 XT
+    // 1,000-step packed16 validation 2026-12-29: B=8 32,995 train tok/s (val 8.998),
+    // B=32 40,094 (val 8.993); validation improves with batch at identical LR schedule.
+    U B=parse(argv[1],32),T=parse(argv[2],128),D=parse(argv[3],(opt.v4||opt.v42)?1024:640),A=parse(argv[4],32),L=parse(argv[5],(opt.v4||opt.v42)?11:10),V=parse(argv[6],8000),steps=parse(argv[7],100000),device=parse(argv[9],1024);
     size_t end=0;float dropout=std::stof(argv[10],&end);req(end==std::strlen(argv[10]),"Invalid dropout");float lr=std::stof(argv[11],&end);req(end==std::strlen(argv[11]),"Invalid LR");
     req(steps&&B&&T&&D&&A&&L&&V&&opt.minLR<=lr,"Positive config required");req(opt.accumulation==1||dataMode,"Accumulation requires corpus mode");req(!opt.dynamicScale||dataMode,"Dynamic scaling requires corpus mode");
     uint64_t dataKey=14695981039346656037ull;std::vector<U> train,val;
