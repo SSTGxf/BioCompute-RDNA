@@ -1,0 +1,49 @@
+#version 450
+// Cross entropy over logits [N, C] with int32 targets, one workgroup per row.
+// mode 0: loss[r], valid[r]; mode 1: dlogits = g[r] * (softmax - onehot)
+layout(local_size_x = 256) in;
+layout(std430, set = 0, binding = 0) readonly buffer X { float x[]; };
+layout(std430, set = 0, binding = 1) readonly buffer T { int target[]; };
+layout(std430, set = 0, binding = 2) readonly buffer G { float g[]; };
+layout(std430, set = 0, binding = 3) writeonly buffer O { float o[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer V { float valid[]; };
+layout(push_constant) uniform P { uint rows, cols, mode, t_off; int ignore_index; } p;
+shared float red[256];
+float reduce_op(float v, bool is_max) {
+    uint t = gl_LocalInvocationID.x;
+    red[t] = v; barrier();
+    for (uint s = 128u; s > 0u; s >>= 1) {
+        if (t < s) red[t] = is_max ? max(red[t], red[t + s]) : red[t] + red[t + s];
+        barrier();
+    }
+    float r = red[0]; barrier();
+    return r;
+}
+void main() {
+    uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (row >= p.rows) return;
+    uint t = gl_LocalInvocationID.x, base = row * p.cols;
+    int tg = target[p.t_off + row];
+    if (tg == p.ignore_index) {
+        if (p.mode == 0u) { if (t == 0u) { o[row] = 0.0; valid[row] = 0.0; } }
+        else for (uint c = t; c < p.cols; c += 256u) o[base + c] = 0.0;
+        return;
+    }
+    bool ok = tg >= 0 && uint(tg) < p.cols;
+    float m = uintBitsToFloat(0xff800000u);
+    for (uint c = t; c < p.cols; c += 256u) m = max(m, x[base + c]);
+    m = reduce_op(m, true);
+    float z = 0.0;
+    for (uint c = t; c < p.cols; c += 256u) z += exp(x[base + c] - m);
+    z = reduce_op(z, false);
+    if (p.mode == 0u) {
+        if (t == 0u) {
+            o[row] = ok ? log(z) + m - x[base + uint(tg)] : uintBitsToFloat(0x7fc00000u);
+            valid[row] = 1.0;
+        }
+    } else {
+        float gr = g[row];
+        for (uint c = t; c < p.cols; c += 256u)
+            o[base + c] = gr * (exp(x[base + c] - m) / z - ((ok && c == uint(tg)) ? 1.0 : 0.0));
+    }
+}

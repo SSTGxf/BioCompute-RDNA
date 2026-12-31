@@ -1,0 +1,79 @@
+#version 450
+// Layer / RMS normalization over the last dimension.
+// mode 0 layernorm fwd, 1 rmsnorm fwd, 2 layernorm dx, 3 rmsnorm dx (workgroup per row)
+// mode 4 layernorm dw/db, 5 rmsnorm dw (invocation per column)
+layout(local_size_x = 256) in;
+layout(std430, set = 0, binding = 0) readonly buffer X { float x[]; };
+layout(std430, set = 0, binding = 1) readonly buffer W { float w[]; };
+layout(std430, set = 0, binding = 2) buffer Bb { float bias[]; };   // bias (fwd) or db (mode 4)
+layout(std430, set = 0, binding = 3) writeonly buffer Y { float y[]; };
+layout(std430, set = 0, binding = 4) buffer Mean { float mean[]; };
+layout(std430, set = 0, binding = 5) buffer Rstd { float rstd[]; };
+layout(std430, set = 0, binding = 6) readonly buffer G { float g[]; };
+layout(std430, set = 0, binding = 7) writeonly buffer DW { float dw[]; };
+layout(push_constant) uniform P { uint rows, cols, mode, has_w, has_b; float eps; } p;
+shared float red[256];
+float reduce_sum(float v) {
+    uint t = gl_LocalInvocationID.x;
+    red[t] = v; barrier();
+    for (uint s = 128u; s > 0u; s >>= 1) { if (t < s) red[t] += red[t + s]; barrier(); }
+    float r = red[0]; barrier();
+    return r;
+}
+float W_(uint c) { return p.has_w != 0u ? w[c] : 1.0; }
+void main() {
+    uint t = gl_LocalInvocationID.x;
+    if (p.mode >= 4u) {
+        uint c = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
+        if (c >= p.cols) return;
+        float aw = 0.0, ab = 0.0;
+        for (uint r = 0u; r < p.rows; ++r) {
+            uint i = r * p.cols + c;
+            float xh = p.mode == 4u ? (x[i] - mean[r]) * rstd[r] : x[i] * rstd[r];
+            aw += g[i] * xh;
+            ab += g[i];
+        }
+        dw[c] = aw;
+        if (p.mode == 4u && p.has_b != 0u) bias[c] = ab;
+        return;
+    }
+    uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (row >= p.rows) return;
+    uint base = row * p.cols;
+    float n = float(p.cols);
+    if (p.mode == 0u) {
+        float s = 0.0;
+        for (uint c = t; c < p.cols; c += 256u) s += x[base + c];
+        float mu = reduce_sum(s) / n;
+        float v = 0.0;
+        for (uint c = t; c < p.cols; c += 256u) { float d = x[base + c] - mu; v += d * d; }
+        float rs = inversesqrt(reduce_sum(v) / n + p.eps);
+        if (t == 0u) { mean[row] = mu; rstd[row] = rs; }
+        for (uint c = t; c < p.cols; c += 256u) {
+            float o = (x[base + c] - mu) * rs * W_(c);
+            if (p.has_b != 0u) o += bias[c];
+            y[base + c] = o;
+        }
+    } else if (p.mode == 1u) {
+        float s = 0.0;
+        for (uint c = t; c < p.cols; c += 256u) s += x[base + c] * x[base + c];
+        float rs = inversesqrt(reduce_sum(s) / n + p.eps);
+        if (t == 0u) rstd[row] = rs;
+        for (uint c = t; c < p.cols; c += 256u) y[base + c] = x[base + c] * rs * W_(c);
+    } else {
+        float mu = p.mode == 2u ? mean[row] : 0.0, rs = rstd[row];
+        float s1 = 0.0, s2 = 0.0;
+        for (uint c = t; c < p.cols; c += 256u) {
+            float xh = (x[base + c] - mu) * rs;
+            float gh = g[base + c] * W_(c);
+            s1 += gh; s2 += gh * xh;
+        }
+        s1 = reduce_sum(s1) / n;
+        s2 = reduce_sum(s2) / n;
+        for (uint c = t; c < p.cols; c += 256u) {
+            float xh = (x[base + c] - mu) * rs;
+            float gh = g[base + c] * W_(c);
+            y[base + c] = p.mode == 2u ? rs * (gh - s1 - xh * s2) : rs * (gh - xh * s2);
+        }
+    }
+}

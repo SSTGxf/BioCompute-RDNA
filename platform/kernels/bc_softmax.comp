@@ -1,0 +1,45 @@
+#version 450
+// Softmax family over the last dimension, one workgroup per row.
+// mode 0 softmax, 1 log_softmax, 2 softmax backward(y, g), 3 log_softmax backward(y, g).
+layout(local_size_x = 256) in;
+layout(std430, set = 0, binding = 0) readonly buffer X { float x[]; };
+layout(std430, set = 0, binding = 1) readonly buffer G { float g[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Y { float y[]; };
+layout(push_constant) uniform P { uint rows, cols, mode; } p;
+shared float red[256];
+float reduce_sum(float v) {
+    uint t = gl_LocalInvocationID.x;
+    red[t] = v; barrier();
+    for (uint s = 128u; s > 0u; s >>= 1) { if (t < s) red[t] += red[t + s]; barrier(); }
+    float r = red[0]; barrier();
+    return r;
+}
+float reduce_max(float v) {
+    uint t = gl_LocalInvocationID.x;
+    red[t] = v; barrier();
+    for (uint s = 128u; s > 0u; s >>= 1) { if (t < s) red[t] = max(red[t], red[t + s]); barrier(); }
+    float r = red[0]; barrier();
+    return r;
+}
+void main() {
+    uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (row >= p.rows) return;
+    uint t = gl_LocalInvocationID.x, base = row * p.cols;
+    if (p.mode < 2u) {
+        float m = uintBitsToFloat(0xff800000u);
+        for (uint c = t; c < p.cols; c += 256u) m = max(m, x[base + c]);
+        m = reduce_max(m);
+        float z = 0.0;
+        for (uint c = t; c < p.cols; c += 256u) z += exp(x[base + c] - m);
+        z = reduce_sum(z);
+        float lz = log(z);
+        for (uint c = t; c < p.cols; c += 256u)
+            y[base + c] = p.mode == 0u ? exp(x[base + c] - m) / z : x[base + c] - m - lz;
+    } else {
+        float dot = 0.0;
+        for (uint c = t; c < p.cols; c += 256u) dot += p.mode == 2u ? g[base + c] * x[base + c] : g[base + c];
+        dot = reduce_sum(dot);
+        for (uint c = t; c < p.cols; c += 256u)
+            y[base + c] = p.mode == 2u ? x[base + c] * (g[base + c] - dot) : g[base + c] - exp(x[base + c]) * dot;
+    }
+}

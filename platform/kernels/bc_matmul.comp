@@ -1,0 +1,46 @@
+#version 450
+// Batched strided GEMM: C[b] = A[b] (M x K) * B[b] (K x N), FP32 accumulate.
+// 32x32 output tile per 16x16 workgroup, 2x2 outputs per invocation.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(std430, set = 0, binding = 0) readonly buffer A { float a[]; };
+layout(std430, set = 0, binding = 1) readonly buffer B { float b[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer C { float c[]; };
+layout(push_constant) uniform P {
+    uint M, N, K, batch;
+    uint aoff, abs_, ars, acs;
+    uint boff, bbs, brs, bcs;
+} p;
+shared float As[32][17];
+shared float Bs[16][33];
+void main() {
+    uint bz = gl_WorkGroupID.z;
+    uint row0 = gl_WorkGroupID.y * 32u, col0 = gl_WorkGroupID.x * 32u;
+    uint tx = gl_LocalInvocationID.x, ty = gl_LocalInvocationID.y;
+    uint lid = ty * 16u + tx;
+    uint abase = p.aoff + bz * p.abs_, bbase = p.boff + bz * p.bbs;
+    float c00 = 0.0, c01 = 0.0, c10 = 0.0, c11 = 0.0;
+    for (uint k0 = 0u; k0 < p.K; k0 += 16u) {
+        for (uint e = lid; e < 512u; e += 256u) {
+            uint r = e / 16u, q = e % 16u;
+            uint gr = row0 + r, gk = k0 + q;
+            As[r][q] = (gr < p.M && gk < p.K) ? a[abase + gr * p.ars + gk * p.acs] : 0.0;
+            uint br = e / 32u, bq = e % 32u;
+            uint gk2 = k0 + br, gc = col0 + bq;
+            Bs[br][bq] = (gk2 < p.K && gc < p.N) ? b[bbase + gk2 * p.brs + gc * p.bcs] : 0.0;
+        }
+        barrier();
+        for (uint k = 0u; k < 16u; ++k) {
+            float a0 = As[ty][k], a1 = As[ty + 16u][k];
+            float b0 = Bs[k][tx], b1 = Bs[k][tx + 16u];
+            c00 = fma(a0, b0, c00); c01 = fma(a0, b1, c01);
+            c10 = fma(a1, b0, c10); c11 = fma(a1, b1, c11);
+        }
+        barrier();
+    }
+    uint cbase = bz * p.M * p.N;
+    uint r0 = row0 + ty, r1 = row0 + ty + 16u, q0 = col0 + tx, q1 = col0 + tx + 16u;
+    if (r0 < p.M && q0 < p.N) c[cbase + r0 * p.N + q0] = c00;
+    if (r0 < p.M && q1 < p.N) c[cbase + r0 * p.N + q1] = c01;
+    if (r1 < p.M && q0 < p.N) c[cbase + r1 * p.N + q0] = c10;
+    if (r1 < p.M && q1 < p.N) c[cbase + r1 * p.N + q1] = c11;
+}

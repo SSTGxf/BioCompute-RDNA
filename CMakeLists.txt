@@ -11,6 +11,14 @@ add_executable(biocompute src/main.cpp)
 target_link_libraries(biocompute PRIVATE Vulkan::Vulkan)
 add_dependencies(biocompute shaders)
 enable_testing()
+# BioCompute Platform: runtime, tensor, autograd, nn, train, inference, device
+# abstraction and SDK (platform/). It does not change any Apex Tech target in this
+# file; Apex integrates through the acceleration-provider interface. See
+# docs/PLATFORM-ARCHITECTURE.md. Disable with -DBIOCOMPUTE_BUILD_PLATFORM=OFF.
+option(BIOCOMPUTE_BUILD_PLATFORM "Build the BioCompute Platform library, tools and tests" ON)
+if(BIOCOMPUTE_BUILD_PLATFORM)
+  add_subdirectory(platform)
+endif()
 foreach(N 1 15 16 17 256 257)
   add_test(NAME gemm_${N} COMMAND biocompute ${N} "${CMAKE_CURRENT_BINARY_DIR}/matmul.spv" 0)
 endforeach()

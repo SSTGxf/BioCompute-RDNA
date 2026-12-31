@@ -1,0 +1,36 @@
+#version 450
+// mode 0 AdamW(p, g, m, v); mode 1 SGD(p, g, buf); mode 2 clip scale(t, total_sumsq)
+layout(local_size_x = 256) in;
+layout(std430, set = 0, binding = 0) buffer Pm { float prm[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Gr { float grd[]; };
+layout(std430, set = 0, binding = 2) buffer M1 { float m1[]; };
+layout(std430, set = 0, binding = 3) buffer M2 { float m2[]; };
+layout(push_constant) uniform P {
+    uint n, mode, flags, pad;
+    float lr, b1, b2, eps, wd, bc1, bc2, extra;
+} p;
+void main() {
+    uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
+    if (i >= p.n) return;
+    if (p.mode == 0u) {
+        float g = grd[i];
+        float w = prm[i] * (1.0 - p.lr * p.wd);
+        float m = p.b1 * m1[i] + (1.0 - p.b1) * g;
+        float v = p.b2 * m2[i] + (1.0 - p.b2) * g * g;
+        w -= p.lr * (m / p.bc1) / (sqrt(v / p.bc2) + p.eps);
+        prm[i] = w; m1[i] = m; m2[i] = v;
+    } else if (p.mode == 1u) {
+        // b1 = momentum, b2 = dampening; flags: 1 nesterov, 2 first step, 4 has buffer
+        float d = grd[i] + p.wd * prm[i];
+        if ((p.flags & 4u) != 0u) {
+            float b = (p.flags & 2u) != 0u ? d : p.b1 * m1[i] + (1.0 - p.b2) * d;
+            m1[i] = b;
+            d = (p.flags & 1u) != 0u ? d + p.b1 * b : b;
+        }
+        prm[i] = prm[i] - p.lr * d;
+    } else {
+        float norm = sqrt(grd[0]);
+        float f = min(1.0, p.extra / (norm + 1e-6));
+        prm[i] = prm[i] * f;
+    }
+}

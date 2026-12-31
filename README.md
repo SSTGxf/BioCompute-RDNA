@@ -252,3 +252,14 @@ Use the linked version-specific notes for exact arguments. No tool automatically
 - [RX 5700 XT research and historical benchmarks](docs/RDNA1-5700XT-RESEARCH.md)
 
 - [Physical RX 5700 XT evidence — December 13, 2026](docs/RX5700XT-PHYSICAL-EVIDENCE-20261213.md)
+
+## BioCompute Platform 0.9.7-dev (branch `biocompute/platform-next`)
+
+A general-purpose framework now sits beside the Apex Tech runtime in [`platform/`](platform/README.md): tensor library, automatic differentiation, neural network modules, training and inference runtimes, a backend-independent device layer (CPU reference + Vulkan), a C++ API, stable C ABI and Python SDK, the PyTorch-free `biocompute_lm` tool and [BioCompute Studio](tools/studio/README.md). Apex Tech remains the acceleration engine and integrates through [a provider interface and weight interchange](docs/APEX-INTERFACE.md); no Apex source changed. **Validated on the CPU reference and Lavapipe software Vulkan only; physical RX 5700 XT validation is pending.** [Architecture](docs/PLATFORM-ARCHITECTURE.md) · [Platform changelog](platform/CHANGELOG.md) · [Validation record](docs/PLATFORM-VALIDATION-20261226.md)
+
+```python
+import biocompute as bc
+device = bc.device("gpu:0")
+model = bc.nn.Sequential(bc.nn.Linear(640, 2560), bc.nn.GELU(), bc.nn.Linear(2560, 640)).to(device)
+optimizer = bc.optim.AdamW(model.parameters(), lr=0.001)
+```

@@ -1,0 +1,54 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+#include "bc_common.glsl"
+// Strided elementwise unary op. op 0 copies raw 32-bit words (any 4-byte dtype).
+layout(local_size_x = 256) in;
+layout(std430, set = 0, binding = 0) readonly buffer In { uint x[]; };
+layout(std430, set = 0, binding = 1) buffer Out { uint y[]; };
+layout(push_constant) uniform P {
+    uint rank, n, op, seed;
+    uint shape[6]; uint si[6]; uint so[6];
+    uint offi, offo; float a, b;
+} p;
+void main() {
+    uint i = bc_linear_index(256u);
+    if (i >= p.n) return;
+    uint rem = i, oi = p.offi, oo = p.offo;
+    for (int d = int(p.rank) - 1; d >= 0; --d) {
+        uint s = p.shape[d];
+        uint idx = rem % s; rem /= s;
+        oi += idx * p.si[d]; oo += idx * p.so[d];
+    }
+    if (p.op == 0u) { y[oo] = x[oi]; return; }
+    if (p.op == 19u) { y[oo] = floatBitsToUint(p.a); return; }
+    float v = uintBitsToFloat(x[oi]);
+    float r = v;
+    switch (p.op) {
+        case 1u: r = -v; break;
+        case 2u: r = exp(v); break;
+        case 3u: r = log(v); break;
+        case 4u: r = sqrt(v); break;
+        case 5u: r = inversesqrt(v); break;
+        case 6u: r = bc_tanh(v); break;
+        case 7u: r = bc_sigmoid(v); break;
+        case 8u: r = max(v, 0.0); break;
+        case 9u: r = 0.5 * v * (1.0 + bc_erf(v * BC_INV_SQRT2)); break;
+        case 10u: r = 0.5 * v * (1.0 + bc_tanh(BC_SQRT2_OVER_PI * (v + 0.044715 * v * v * v))); break;
+        case 11u: r = v * bc_sigmoid(v); break;
+        case 12u: r = abs(v); break;
+        case 13u: r = v * v; break;
+        case 14u: r = v + p.a; break;
+        case 15u: r = v * p.a; break;
+        case 16u:
+            if (p.a == 2.0) r = v * v;
+            else if (p.a == 1.0) r = v;
+            else if (fract(p.a) == 0.0) {
+                r = pow(abs(v), p.a);
+                if (v < 0.0 && mod(p.a, 2.0) == 1.0) r = -r;
+            } else r = pow(v, p.a);
+            break;
+        case 17u: r = min(max(v, p.a), p.b); break;
+        case 18u: r = bc_dropout_keep(p.seed, i, p.a) ? v * (1.0 / (1.0 - p.a)) : 0.0; break;
+    }
+    y[oo] = floatBitsToUint(r);
+}
