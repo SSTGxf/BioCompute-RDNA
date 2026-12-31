@@ -24,3 +24,11 @@ been finishing and physical runs stay one at a time.
 Implemented and tested offline. Physical validation of anything new here is
 pending an explicit go and a free test PC. Candidate57's numbers themselves
 are `physical_confirmed` campaign evidence, transcribed, not re-measured.
+
+
+## Convergence correction
+
+The final Momentum report identifies candidate57 as FP32 with known kernel
+identifier; its 500-step result is 12,997.1 tok/s, 44.836% MFU. Endurance
+was incomplete (838/1000). The original Genesis text above is historical;
+the current JSON and interface document supersede its precision/knob description.

@@ -17,8 +17,8 @@ class ProfileSchema(unittest.TestCase):
     def test_candidate57_profile_is_valid(self):
         self.assertEqual(cp.validate_profile(PROFILE), [])
     def test_candidate57_numbers(self):
-        self.assertEqual(PROFILE["result"]["tokens_per_sec"], 12848)
-        self.assertEqual(PROFILE["result"]["mfu_percent"], 44.32)
+        self.assertEqual(PROFILE["result"]["tokens_per_sec"], 12848.7)
+        self.assertEqual(PROFILE["result"]["mfu_percent"], 44.324)
         self.assertEqual(PROFILE["baseline"]["best_mfu_percent"], 43.31)
     def test_improvement_vs_baseline_best(self):
         self.assertAlmostEqual(cp.improvement_percent(12848, 12554), 2.34, places=2)
@@ -34,8 +34,11 @@ class ProfileSchema(unittest.TestCase):
     def test_mfu_over_100_rejected(self):
         p = copy.deepcopy(PROFILE); p["result"]["mfu_percent"] = 101
         self.assertTrue(cp.validate_profile(p))
-    def test_unknown_kernel_is_explicit_null(self):
-        self.assertIsNone(PROFILE["candidate"]["kernel"])
+    def test_candidate57_is_fp32_and_endurance_pending(self):
+        self.assertEqual(PROFILE["candidate"]["precision"], "fp32")
+        self.assertEqual(PROFILE["candidate"]["kernel"]["name"], "fp32_64x128_t8x4_k32_s4_d0_w32")
+        self.assertFalse(PROFILE["gates"]["release_ready"])
+        self.assertEqual(PROFILE["gates"]["endurance"]["completed_steps"], 838)
     def test_mfu_arithmetic(self):
         # 12,848 tok/s at an implied convention reproduces 44.32% only with
         # matching flops/token and peak; check the formula, not the hardware.
@@ -47,3 +50,4 @@ class ProfileSchema(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+

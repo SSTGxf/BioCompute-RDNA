@@ -63,7 +63,8 @@ public:
         if(std::filesystem::exists(temp)){ // Interrupted earlier write: never a valid checkpoint (publication is atomic).
             std::error_code ec;std::filesystem::remove(temp,ec);req(!ec,"Stale partial checkpoint could not be removed");
             ++timers.removedPartials;std::cout<<"checkpoint_v3_stale_partial_removed="<<temp.string()<<"\n";}
-        if(!staging[0]){staging[0]=e.hostBuffer(chunk);staging[1]=e.hostBuffer(chunk);}
+        if(!staging[0]){staging[0]=e.hostBuffer(chunk);staging[1]=e.hostBuffer(chunk);
+            std::cout<<"checkpoint_v3_staging_host_cached="<<e.bufferHostCached(staging[0])<<"\n";}
         tail=std::move(suffix);useDevice=device&&!snap.empty();
         // Logical payload = concatenation of sources; plan the reads as (buffer, offset, bytes).
         plan.clear();total=0;
@@ -188,3 +189,4 @@ private:
         std::cout<<"checkpoint_v3_published="<<path.string()<<" bytes="<<written<<"\n";
     }
 };
+

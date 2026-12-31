@@ -7,7 +7,7 @@
 #include "phoenix_checkpoint.hpp"
 struct NumericError:std::runtime_error{using std::runtime_error::runtime_error;};
 struct Options {
-    U v4=0,accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; U v42=0,phoenixSelect=1,phoenixBudgetMs=0,scaleInit=128,scaleInterval=128,scaleMax=32768,checkpointKeep=0,checkpointChunkMiB=64;bool phoenixGraph=true,phoenixExperimental=false,phoenixMetrics=false,checkpointV3=false;std::string phoenixArch="auto",phoenixKernel,checkpointSnapshot="auto";
+    U v4=0,accumulation=1,warmup=0,schedule=0,interval=0; float minLR=0,decay=.01f,clip=1; U v42=0,phoenixSelect=1,phoenixBudgetMs=0,scaleInit=128,scaleInterval=128,scaleMax=32768,checkpointKeep=0,checkpointChunkMiB=64;bool vramGuard=false,phoenixGraph=true,phoenixExperimental=false,phoenixMetrics=false,checkpointV3=false;std::string phoenixArch="auto",phoenixKernel,checkpointSnapshot="auto";
     bool pooled=true,optimized=true,recompute=false,autotune=false,mixed=false,fastPath=false,profileGpu=false,fusedQkv=false,nativeHalf=false,rdna4=false,matrix=false,v22=false,asyncCheckpoint=false,deepV22=false,graphReplay=false,profileKernels=false,dynamicScale=false,apexV3=false,wholeStep=false,apexV31=false,f16Acc=false,matrixAuto=false;std::string profile; U matrixWave=32; uint64_t budget=0; std::string initial,stop,cache;
 };
 struct Param {
@@ -416,7 +416,7 @@ struct Runtime {
     }
     void init(const std::filesystem::path& dir,U device,U b,U t,U d,U heads,U layersN,U vocab,float dropout,float rate){
         shaderDir=dir;lossScale=options.dynamicScale?float(options.scaleInit):1.f;B=b;T=t;D=d;A=heads;L=layersN;V=vocab;R=B*T;H=4*D;P=B*A*T*T;drop=dropout;lr=baseLR=rate;
-        req(B&&T&&D&&A&&L&&V&&D%A==0&&R<=1024&&V>=2&&drop>=0&&drop<.5&&lr>0&&lr<=.1,"Invalid native shape/config");
+        req(B&&T&&D&&A&&L&&V&&D%A==0&&R<=4096&&V>=2&&drop>=0&&drop<.5&&lr>0&&lr<=.1,"Invalid native shape/config"); // R cap 1024->4096 for batch headroom (see B cap note in main)
         U largest=std::max({V*D,H*D,R*V,R*H,P});
         if(options.matrixAuto){
             // Startup measurement on this model's main GEMM shapes; kept only if correct and faster.
@@ -430,6 +430,17 @@ struct Runtime {
         if(v42){
             const auto& pr=e.phoenixArch();
             if(!options.budget){uint64_t mib=pr.budgetMiB?pr.budgetMiB:uint64_t(double(e.localHeapBytes())*0.85)>>20;if(mib)options.budget=mib<<20;}
+            if(options.vramGuard){
+                // Conservative process allocation cap: live remaining device-local budget,
+                // minus a 512 MiB cushion. All allocations (including host staging) count.
+                auto budget=e.deviceLocalBudget();
+                constexpr int64_t reserve=512ll<<20;
+                req(budget[0]>0&&budget[1]>=0,"VRAM guard requires VK_EXT_memory_budget telemetry");
+                req(budget[0]>budget[1]&&budget[0]-budget[1]>reserve,"VRAM guard: insufficient available device-local budget");
+                uint64_t available=uint64_t(budget[0]-budget[1]-reserve);
+                options.budget=options.budget?std::min(options.budget,available):available;
+                std::cout<<"convergence_vram_budget_bytes="<<budget[0]<<" convergence_vram_usage_bytes="<<budget[1]<<" convergence_allocation_cap_bytes="<<options.budget<<"\n";
+            }
             if(options.mixed&&!e.hasNativeHalf()){std::cout<<"phoenix_fp16=unavailable reason=shaderFloat16_not_exposed\n";precisionFallback("capability_shaderFloat16");}
             std::cout<<"v42_target="<<pr.key<<" v42_budget_mib="<<(options.budget>>20)<<" v42_checkpoint=v3 v42_phoenix_select="<<options.phoenixSelect<<" v42_phoenix_graph="<<(options.mixed&&phoenixHalfGraph)<<std::endl;
         }
@@ -820,7 +831,7 @@ static Options readOptions(const char* path){
     Options o;std::ifstream f(path);req(bool(f),"Options open");std::string line;std::map<std::string,bool> seen;
     while(std::getline(f,line)){if(line.empty()||line[0]=='#')continue;auto at=line.find('=');req(at!=std::string::npos,"Options syntax");auto k=line.substr(0,at),v=line.substr(at+1);req(!seen[k],"Duplicate option");seen[k]=true;
         auto u=[&](U max){return parse(v.c_str(),max);};auto fl=[&](){size_t end=0;float x=std::stof(v,&end);req(end==v.size()&&std::isfinite(x),"Invalid option number");return x;};
-        if(k=="apex_v4")o.v4=u(3);else if(k=="apex_v42")o.v42=u(3);else if(k=="phoenix_arch")o.phoenixArch=v;else if(k=="phoenix_select")o.phoenixSelect=u(3);else if(k=="phoenix_select_budget_ms")o.phoenixBudgetMs=u(86400000);else if(k=="phoenix_kernel")o.phoenixKernel=v;else if(k=="phoenix_graph")o.phoenixGraph=u(1);else if(k=="phoenix_experimental")o.phoenixExperimental=u(1);else if(k=="phoenix_metrics")o.phoenixMetrics=u(1);else if(k=="checkpoint_v3")o.checkpointV3=u(1);else if(k=="checkpoint_keep")o.checkpointKeep=u(1000);else if(k=="checkpoint_chunk_mib")o.checkpointChunkMiB=u(1024);else if(k=="checkpoint_snapshot")o.checkpointSnapshot=v;else if(k=="loss_scale_init")o.scaleInit=u(1u<<24);else if(k=="loss_scale_max")o.scaleMax=u(1u<<24);else if(k=="loss_scale_interval")o.scaleInterval=u(128);else if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="fast_path")o.fastPath=u(1);else if(k=="profile_gpu")o.profileGpu=u(1);else if(k=="fused_qkv")o.fusedQkv=u(1);else if(k=="native_half")o.nativeHalf=u(1);else if(k=="rdna4")o.rdna4=u(1);else if(k=="matrix")o.matrix=u(1);else if(k=="matrix_wave")o.matrixWave=u(64);else if(k=="v22")o.v22=u(1);else if(k=="async_checkpoint")o.asyncCheckpoint=u(1);else if(k=="deep_v22")o.deepV22=u(1);else if(k=="graph_replay")o.graphReplay=u(1);else if(k=="profile_kernels")o.profileKernels=u(1);else if(k=="dynamic_scale")o.dynamicScale=u(1);else if(k=="apex_v3")o.apexV3=u(1);else if(k=="whole_step")o.wholeStep=u(1);else if(k=="apex_v31")o.apexV31=u(1);else if(k=="f16_accumulate")o.f16Acc=u(1);else if(k=="matrix_auto")o.matrixAuto=u(1);else if(k=="kernel_profile")o.profile=v;else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else if(k=="cache_file")o.cache=v;else throw std::runtime_error("Unknown option: "+k);
+        if(k=="apex_v4")o.v4=u(3);else if(k=="apex_v42")o.v42=u(3);else if(k=="phoenix_arch")o.phoenixArch=v;else if(k=="phoenix_select")o.phoenixSelect=u(3);else if(k=="phoenix_select_budget_ms")o.phoenixBudgetMs=u(86400000);else if(k=="phoenix_kernel")o.phoenixKernel=v;else if(k=="phoenix_graph")o.phoenixGraph=u(1);else if(k=="phoenix_experimental")o.phoenixExperimental=u(1);else if(k=="phoenix_metrics")o.phoenixMetrics=u(1);else if(k=="checkpoint_v3")o.checkpointV3=u(1);else if(k=="checkpoint_keep")o.checkpointKeep=u(1000);else if(k=="checkpoint_chunk_mib")o.checkpointChunkMiB=u(1024);else if(k=="checkpoint_snapshot")o.checkpointSnapshot=v;else if(k=="loss_scale_init")o.scaleInit=u(1u<<24);else if(k=="loss_scale_max")o.scaleMax=u(1u<<24);else if(k=="loss_scale_interval")o.scaleInterval=u(128);else if(k=="accumulation")o.accumulation=u(32);else if(k=="warmup")o.warmup=u(100000);else if(k=="schedule")o.schedule=u(100000);else if(k=="min_lr")o.minLR=fl();else if(k=="decay")o.decay=fl();else if(k=="clip")o.clip=fl();else if(k=="interval")o.interval=u(100000);else if(k=="vram_guard")o.vramGuard=u(1);else if(k=="budget_mib")o.budget=uint64_t(u(65536))*1024*1024;else if(k=="pooled")o.pooled=u(1);else if(k=="optimized")o.optimized=u(1);else if(k=="recompute")o.recompute=u(1);else if(k=="autotune")o.autotune=u(1);else if(k=="mixed")o.mixed=u(1);else if(k=="fast_path")o.fastPath=u(1);else if(k=="profile_gpu")o.profileGpu=u(1);else if(k=="fused_qkv")o.fusedQkv=u(1);else if(k=="native_half")o.nativeHalf=u(1);else if(k=="rdna4")o.rdna4=u(1);else if(k=="matrix")o.matrix=u(1);else if(k=="matrix_wave")o.matrixWave=u(64);else if(k=="v22")o.v22=u(1);else if(k=="async_checkpoint")o.asyncCheckpoint=u(1);else if(k=="deep_v22")o.deepV22=u(1);else if(k=="graph_replay")o.graphReplay=u(1);else if(k=="profile_kernels")o.profileKernels=u(1);else if(k=="dynamic_scale")o.dynamicScale=u(1);else if(k=="apex_v3")o.apexV3=u(1);else if(k=="whole_step")o.wholeStep=u(1);else if(k=="apex_v31")o.apexV31=u(1);else if(k=="f16_accumulate")o.f16Acc=u(1);else if(k=="matrix_auto")o.matrixAuto=u(1);else if(k=="kernel_profile")o.profile=v;else if(k=="initial_weights")o.initial=v;else if(k=="stop_file")o.stop=v;else if(k=="cache_file")o.cache=v;else throw std::runtime_error("Unknown option: "+k);
     }
     // V4 owns the execution flags. 1: replay FP32, 2: half inputs, 3: packed partial sums.
     if(o.v4){
@@ -837,15 +848,20 @@ static Options readOptions(const char* path){
     // V4.2 Phoenix owns the same flags as V4.1 (1: FP32 replay, 2: mixed, 3: packed) plus the
     // dispatcher, GEMM V5 selection, Graph V2 for half precision and Checkpoint Engine V3.
     if(o.v42){
-        req(!o.v4&&!o.rdna4&&!o.matrix&&!o.nativeHalf&&!o.matrixAuto&&!o.recompute&&!o.profileGpu&&!o.profileKernels&&!o.autotune&&o.profile.empty(),
-            "V4.2 requires dedicated execution settings (no apex_v4, rdna4, matrix, native_half, matrix_auto, recompute, profiling, autotune or kernel_profile)");
+        // Profiling is explicit, non-graph-only on all Phoenix precisions.
+        req(!(o.profileGpu&&o.profileKernels),"Choose one profiler");
+        req(!(o.profileGpu||o.profileKernels)||!o.phoenixGraph,"Phoenix profiling requires phoenix_graph=0");
+        req(!o.v4&&!o.rdna4&&!o.matrix&&!o.nativeHalf&&!o.matrixAuto&&!o.recompute&&!o.autotune&&o.profile.empty(),
+            "V4.2 requires dedicated execution settings (no apex_v4, rdna4, matrix, native_half, matrix_auto, recompute, autotune or kernel_profile)");
         o.fastPath=o.fusedQkv=o.v22=o.deepV22=o.apexV31=o.asyncCheckpoint=true;
         o.mixed=o.dynamicScale=o.v42>1;o.f16Acc=o.v42==3;
-        o.apexV3=o.graphReplay=o.v42==1;o.wholeStep=o.graphReplay&&o.accumulation==1;
+        o.apexV3=o.v42==1;o.graphReplay=o.v42==1&&o.phoenixGraph;o.wholeStep=o.graphReplay&&o.accumulation==1;
         if(!seen["checkpoint_v3"])o.checkpointV3=true;
         std::cout<<"apex_version=4.2.0-phoenix apex_v42="<<o.v42<<" packed_partial="<<o.f16Acc<<std::endl;
     }
-    for(const char* key:{"phoenix_select","phoenix_select_budget_ms","phoenix_kernel","phoenix_graph","phoenix_experimental"})req(!seen[key]||o.v42>1,"Phoenix kernel selection and Graph V2 options require apex_v42=2 or 3");
+    for(const char* key:{"phoenix_select","phoenix_select_budget_ms","phoenix_kernel","phoenix_experimental"})req(!seen[key]||o.v42>1,"Phoenix kernel selection and Graph V2 options require apex_v42=2 or 3");
+    req(!seen["phoenix_graph"]||o.v42,"phoenix_graph requires apex_v42");
+    req(!seen["vram_guard"]||o.v42,"vram_guard requires apex_v42");
     req(o.scaleInit>=1&&(o.scaleInit&(o.scaleInit-1))==0&&o.scaleMax>=1&&(o.scaleMax&(o.scaleMax-1))==0&&o.scaleInit<=o.scaleMax&&o.scaleInterval>=1&&((!seen["loss_scale_init"]&&!seen["loss_scale_interval"]&&!seen["loss_scale_max"])||o.dynamicScale),"loss_scale_init/loss_scale_max must be powers of two (init <= max <= 2^24), loss_scale_interval 1..128; all require dynamic scaling");
     req(o.checkpointSnapshot=="auto"||o.checkpointSnapshot=="device"||o.checkpointSnapshot=="host","checkpoint_snapshot must be auto, device or host");
     req(o.checkpointChunkMiB>=1&&(!o.checkpointV3||o.fastPath),"checkpoint_v3 requires fast_path=1 and checkpoint_chunk_mib >= 1");
@@ -860,7 +876,10 @@ int main(int argc,char** argv){try{
     bool generateMode=argc==17&&std::string(argv[12])=="--generate";
     bool dataMode=(argc==16||argc==17)&&std::string(argv[12])=="--corpus";
     req(argc==12||argc==14||dataMode||generateMode,"Usage: biocompute_apex_v2 B T D heads layers vocab steps shader_dir device dropout lr [weights.bin evidence.bin | --corpus train.u32 val.u32 checkpoint.bin [resume.bin]]");
-    U B=parse(argv[1],8),T=parse(argv[2],128),D=parse(argv[3],(opt.v4||opt.v42)?1024:640),A=parse(argv[4],32),L=parse(argv[5],(opt.v4||opt.v42)?11:10),V=parse(argv[6],8000),steps=parse(argv[7],100000),device=parse(argv[9],1024);
+    // Batch headroom: B up to 32 with R=B*T capped at 4096 below. Physical RX 6950 XT
+    // 1,000-step packed16 validation 2026-12-29: B=8 32,995 train tok/s (val 8.998),
+    // B=32 40,094 (val 8.993); validation improves with batch at identical LR schedule.
+    U B=parse(argv[1],32),T=parse(argv[2],128),D=parse(argv[3],(opt.v4||opt.v42)?1024:640),A=parse(argv[4],32),L=parse(argv[5],(opt.v4||opt.v42)?11:10),V=parse(argv[6],8000),steps=parse(argv[7],100000),device=parse(argv[9],1024);
     size_t end=0;float dropout=std::stof(argv[10],&end);req(end==std::strlen(argv[10]),"Invalid dropout");float lr=std::stof(argv[11],&end);req(end==std::strlen(argv[11]),"Invalid LR");
     req(steps&&B&&T&&D&&A&&L&&V&&opt.minLR<=lr,"Positive config required");req(opt.accumulation==1||dataMode,"Accumulation requires corpus mode");req(!opt.dynamicScale||dataMode,"Dynamic scaling requires corpus mode");
     uint64_t dataKey=14695981039346656037ull;std::vector<U> train,val;
@@ -959,3 +978,4 @@ int main(int argc,char** argv){try{
     std::cout<<"CATALYST_METRICS {\"end_to_end_tokens_per_second\":"<<trainedTokens/std::max(.000001,totalSeconds)<<",\"training_tokens\":"<<trainedTokens<<",\"training_wall_seconds\":"<<trainSeconds<<"}\n";
     std::cout<<"PASS\n";return 0;
 }catch(const std::exception& ex){std::cerr<<ex.what()<<"\n";std::cout<<"fatal_error_after_step="<<g_lastStep<<"\n";return 1;}}
+

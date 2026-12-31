@@ -18,9 +18,11 @@ voltage, power, driver, or VBIOS settings.
   10 heads, vocab 8000, 100 steps, locked undervolt profile): mean
   12,523.16 train tok/s, mean MFU 43.20%, best 12,554 tok/s at **43.31% MFU**.
   That is 100 steps, not the 1,000 stock-step v1.0 gate.
-- Candidate 57 (packed-FP16 champion family, about +3% training throughput):
-  confirmation **12,848 tok/s at 44.32% MFU**, i.e. +2.34% over baseline best,
-  +2.59% over baseline mean, +1.01 MFU points. See the profile JSON.
+- Candidate 57 is **FP32**, per the final Momentum V2.2 report supplied
+  2026-12-31: 200-step 12,848.7 tok/s (44.324% MFU), 500-step confirmation
+  12,997.1 tok/s (44.836% MFU), median score 12,922.9 tok/s. Endurance
+  stopped at 838/1000. The JSON records historical evidence, not a runnable
+  SPIR-V profile or a fresh Convergence result.
 - Best soak GEMM candidate in that campaign scored 7,340.99 GFLOPS geomean.
   A GEMM score is not a training improvement until a training validation
   confirms it; early training validations ran under baseline. Profiles must
@@ -62,3 +64,4 @@ result, keep the workload identical for comparability (or say plainly why it
 changed), run the validator and `tests/test_catalyst_profile.py`, and classify
 honestly. If the number came from a screen, a soak, or a single unconfirmed
 run, it is `physical_pending`, not `physical_confirmed`.
+

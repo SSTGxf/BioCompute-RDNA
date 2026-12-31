@@ -483,3 +483,11 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME apex_compiler COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_apex_compiler.py" "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(apex_compiler PROPERTIES TIMEOUT 900)
 endif()
+
+
+# Convergence: offline tooling and functional Vulkan checks (no hardware claims).
+if(Python3_Interpreter_FOUND)
+  add_test(NAME convergence_profile_unit COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_catalyst_profile.py")
+  add_test(NAME convergence_batch_unit COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_convergence.py")
+  add_test(NAME convergence_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_convergence_native.py" "$<TARGET_FILE:biocompute_apex_v2>" "${CMAKE_CURRENT_BINARY_DIR}")
+endif()

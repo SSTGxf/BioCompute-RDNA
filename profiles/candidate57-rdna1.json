@@ -1,1 +1,72 @@
-{"baseline":{"best_mfu_percent":43.31,"best_tokens_per_sec":12554,"description":"FP32 Sinclair, same workload shape, five 100-step runs at the locked undervolt profile","mean_end_to_end_tokens_per_sec":12481.58,"mean_mfu_percent":43.2,"mean_tokens_per_sec":12523.16},"candidate":{"family":"fp16 champion from the Momentum campaign, about +3% training throughput over baseline","id":"candidate57","kernel":null,"kernel_note":"Exact tile/fold/workgroup knobs must be copied from the campaign ledger before this profile is used to reproduce the run. Null means not yet transcribed, never guess these values.","precision":"packed_fp16"},"classification":"physical_confirmed","gates":{"confirmation_runs":1,"correctness":"pass","merge_to_main":"forbidden without fresh correctness and confirmation gates; ledger history never bypasses them"},"hardware":{"arch":"RDNA1 (gfx1010)","clock_voltage_power_changes_by_this_profile":"none; profile is read-only evidence","gpu":"AMD Radeon RX 5700 XT"},"profile_id":"candidate57-rdna1-sinclair-fp32shape","project":"BioCompute-RDNA","result":{"mfu_percent":44.32,"note":"Confirmation result for candidate57 as reported from the campaign. Versus baseline best 12554 tok/s / 43.31% MFU this is +2.34% throughput and +1.01 MFU points; versus baseline mean it is +2.59%.","tokens_per_sec":12848},"schema_version":1,"source_campaign":"Project Momentum V2.2, Catalyst on BioCompute-RDNA, branch catalyst/momentum-biocompute-rdna1 (local to the test PC at time of writing, not on GitHub)","workload":{"batch":8,"context":128,"heads":10,"layers":10,"model":"Sinclair","steps":100,"vocab":8000,"width":640}}
+{
+  "baseline": {
+    "best_mfu_percent": 43.31,
+    "best_tokens_per_sec": 12554,
+    "description": "FP32 Sinclair, same workload shape, five 100-step runs at the locked undervolt profile",
+    "mean_end_to_end_tokens_per_sec": 12481.58,
+    "mean_mfu_percent": 43.2,
+    "mean_tokens_per_sec": 12523.16
+  },
+  "candidate": {
+    "family": "Momentum V2.2 FP32 champion",
+    "id": "candidate57",
+    "kernel": {
+      "name": "fp32_64x128_t8x4_k32_s4_d0_w32",
+      "tile_m": 64,
+      "tile_n": 128,
+      "thread_tile_m": 8,
+      "thread_tile_n": 4,
+      "k_tile": 32,
+      "split_k": 4,
+      "d": 0,
+      "subgroup": 32
+    },
+    "kernel_note": "Exact identifier transcribed from Seth’s 2026-12-31 final report; executable SPIR-V and per-shape profile are not in this repository.",
+    "precision": "fp32"
+  },
+  "classification": "physical_confirmed",
+  "gates": {
+    "confirmation_runs": 1,
+    "correctness": "pass",
+    "merge_to_main": "forbidden without fresh correctness and confirmation gates; ledger history never bypasses them",
+    "endurance": {
+      "status": "incomplete",
+      "completed_steps": 838,
+      "target_steps": 1000
+    },
+    "release_ready": false
+  },
+  "hardware": {
+    "arch": "RDNA1 (gfx1010)",
+    "clock_voltage_power_changes_by_this_profile": "none; profile is read-only evidence",
+    "gpu": "AMD Radeon RX 5700 XT"
+  },
+  "profile_id": "candidate57-rdna1-sinclair-fp32shape",
+  "project": "BioCompute-RDNA",
+  "result": {
+    "mfu_percent": 44.324,
+    "note": "Historical 200-step screening; independent 500-step confirmation 12997.1 tok/s at 44.836% MFU; median score 12922.9 tok/s. Not a Convergence measurement.",
+    "tokens_per_sec": 12848.7,
+    "confirmation_500": {
+      "tokens_per_sec": 12997.1,
+      "mfu_percent": 44.836,
+      "steps": 500
+    },
+    "median_score_tokens_per_sec": 12922.9,
+    "flops_per_token": 336345600,
+    "nominal_fp32_peak_flops": 9750000000000.0
+  },
+  "schema_version": 1,
+  "source_campaign": "Project Momentum V2.2, Catalyst on BioCompute-RDNA, branch catalyst/momentum-biocompute-rdna1 (local to the test PC at time of writing, not on GitHub)",
+  "workload": {
+    "batch": 8,
+    "context": 128,
+    "heads": 10,
+    "layers": 10,
+    "model": "Sinclair",
+    "steps": 200,
+    "vocab": 8000,
+    "width": 640
+  },
+  "source_report": "Seth-provided Momentum V2.2 final report, 2026-12-31; no raw ledger rerun; historical measurements only."
+}

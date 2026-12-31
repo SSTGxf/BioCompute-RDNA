@@ -427,8 +427,11 @@ public:
         dispatch(171+config,{a,b,c,bias},{m,n,k,flags},(n+shape.bn-1)/shape.bn,(m+shape.bm-1)/shape.bm);
     }
     // Persistent host-visible buffer for in-graph readback: the graph copies results here and
-    // the host reads the mapping after the replay fence, with no extra submission.
-    size_t hostBuffer(VkDeviceSize bytes){return alloc(bytes,true);}
+    // the host reads the mapping after the replay fence, with no extra submission. Prefers a
+    // host-cached type: on large-ReBAR devices the first host-visible match can be the BAR
+    // window, where uncached CPU reads run an order of magnitude below system RAM.
+    size_t hostBuffer(VkDeviceSize bytes){return alloc(bytes,true,true);}
+    bool bufferHostCached(size_t id)const{auto& b=bufs.at(id);return b.memoryType<mem.memoryTypeCount&&(mem.memoryTypes[b.memoryType].propertyFlags&VK_MEMORY_PROPERTY_HOST_CACHED_BIT)!=0;}
     const void* mapped(size_t id)const{req(bufs.at(id).map!=nullptr,"Buffer not host mapped");return bufs.at(id).map;}
     void copyToHost(size_t src,size_t dst,VkDeviceSize dstOffset){
         auto& a=bufs.at(src);req(src!=dst&&bufs.at(dst).map&&dstOffset<=bufs.at(dst).size&&a.size<=bufs.at(dst).size-dstOffset,"Host readback range");
@@ -665,11 +668,13 @@ public:
     void uploadAsyncGroup(const std::vector<std::pair<size_t,const Vec*>>& items,bool small){
         VkDeviceSize bytes=0;req(!items.empty(),"Empty async upload");
         for(const auto& item:items){auto n=item.second->size()*4;req(n&&n==bufs.at(item.first).size&&n<=bufs.at(stage).size-bytes&&!bufs.at(item.first).map,"Async upload mismatch");bytes+=n;}
-        if(small)req(bytes<=16384,"Small upload capacity");
+        // 64 KiB: the per-step control upload scales with R=B*T; 16 KiB capped batches at 24.
+        constexpr VkDeviceSize smallCapacity=64ull*1024;
+        if(small)req(bytes<=smallCapacity,"Small upload capacity");
         auto& slot=asyncSlots[asyncIndex++%asyncSlots.size()];
         if(slot.pending){ck(vkWaitForFences(dev,1,&slot.fence,VK_TRUE,UINT64_MAX),"async slot wait");slot.pending=false;}
         if(!slot.command){
-            slot.staging=alloc(small?16384:bufs.at(stage).size,true);
+            slot.staging=alloc(small?smallCapacity:bufs.at(stage).size,true);
             VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
             ca.commandPool=pool;ca.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ca.commandBufferCount=1;
             ck(vkAllocateCommandBuffers(dev,&ca,&slot.command),"async command");
@@ -928,3 +933,4 @@ int main(int argc,char** argv){try{
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
 
 #endif
+
