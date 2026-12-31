@@ -1,0 +1,34 @@
+{
+  "finished": "2026-12-31T15:05:41-0600 abnormal, endurance killed at step 838/1000",
+  "best": {
+    "candidate": "fp32_64x128_t8x4_k32_s4_d0_w32",
+    "config": {
+      "precision": "fp32",
+      "bm": 64,
+      "bn": 128,
+      "tm": 8,
+      "tn": 4,
+      "bk": 32,
+      "split": 4,
+      "dbuf": 0,
+      "subgroup": 32
+    },
+    "score_median_tps": 12922.9,
+    "train200_tps": 12848.7,
+    "train200_mfu_pct": 44.324,
+    "confirm500_tps": 12997.1,
+    "confirm500_mfu_pct": 44.836
+  },
+  "baseline": {
+    "mean_tps": 12523.16,
+    "best_tps": 12554.1,
+    "mean_mfu_pct": 43.2,
+    "best_mfu_pct": 43.31
+  },
+  "history_count": 1400,
+  "accepted": 1353,
+  "rejected": 47,
+  "locked_voltage_mv": 1144,
+  "endurance_complete": false,
+  "rollback_verified": null
+}

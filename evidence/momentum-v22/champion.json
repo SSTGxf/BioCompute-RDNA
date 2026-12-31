@@ -1,0 +1,293 @@
+{
+  "candidate": "fp32_64x128_t8x4_k32_s4_d0_w32",
+  "config": {
+    "precision": "fp32",
+    "bm": 64,
+    "bn": 128,
+    "tm": 8,
+    "tn": 4,
+    "bk": 32,
+    "split": 4,
+    "dbuf": 0,
+    "subgroup": 32
+  },
+  "time": "2026-12-31T13:11:49-0600",
+  "accepted": true,
+  "reason": "training tok/s=12848.7 mfu=44.324140622769235 profile_calls=163 loss=0.00267117",
+  "kind": "candidate-training",
+  "static": {
+    "ok": true,
+    "errors": [],
+    "threads": 256,
+    "lds_bytes_est": 24576,
+    "vgpr_est": 72,
+    "occupancy_est_waves_per_simd": 3,
+    "estimate_source": "offline heuristic, not hardware measurement"
+  },
+  "spv": "D:\\MomentumBioCompute\\campaign\\variants\\fp32_64x128_t8x4_k32_s4_d0_w32.spv",
+  "spv_sha256": "5b75655f3bcaabcdd3277da140427429d33935d8c865fb3472ed59283d0c503f",
+  "gflops_geomean": 2713.3420439116767,
+  "gemm_score": 48.19010328831487,
+  "training": {
+    "label": "campaign-cand-57-fp32_64x128_t8x4_k32_s4_d0_w32",
+    "mode": "fp32",
+    "steps": 200,
+    "returncode": 0,
+    "candidate": "fp32_64x128_t8x4_k32_s4_d0_w32",
+    "candidate_config": {
+      "precision": "fp32",
+      "bm": 64,
+      "bn": 128,
+      "tm": 8,
+      "tn": 4,
+      "bk": 32,
+      "split": 4,
+      "dbuf": 0,
+      "subgroup": 32
+    },
+    "profile_kernel_calls": 163,
+    "profile_shapes_accepted": 6,
+    "profile_shapes_rejected": 0,
+    "pass": true,
+    "elapsed_s": 18.642383575439453,
+    "train_tps": 12848.7,
+    "active_tps": 12856.0,
+    "e2e_tps": 12828.1,
+    "final_loss": 0.00267117,
+    "validation_loss": null,
+    "training_tokens": 204800.0,
+    "vram_peak_bytes": 1910964224.0,
+    "mfu_pct_attn_included": 44.324140622769235,
+    "mfu_pct_6n": 43.02867538707692,
+    "flops_per_token_useful": 336345600,
+    "peak_tflops_nominal": 9.75,
+    "thermal_verdict": {
+      "hotspot_max_c": 93.0,
+      "core_max_c": 56.0,
+      "core_min_c": 33.0,
+      "power_max_w": 195.0,
+      "core_mhz_max": 2016.0,
+      "hotspot_over_104": false,
+      "fan_control_verified": false,
+      "fan_action": "none_verified_path",
+      "exception_applied": false
+    },
+    "log": "D:\\MomentumBioCompute\\campaign\\training\\campaign-cand-57-fp32_64x128_t8x4_k32_s4_d0_w32\\train.log",
+    "locked_voltage_mv": 1144
+  },
+  "score": 12922.900000000001,
+  "confirm_training": {
+    "label": "campaign-cand-57-confirm500",
+    "mode": "fp32",
+    "steps": 500,
+    "returncode": 0,
+    "candidate": "fp32_64x128_t8x4_k32_s4_d0_w32",
+    "candidate_config": {
+      "precision": "fp32",
+      "bm": 64,
+      "bn": 128,
+      "tm": 8,
+      "tn": 4,
+      "bk": 32,
+      "split": 4,
+      "dbuf": 0,
+      "subgroup": 32
+    },
+    "profile_kernel_calls": 163,
+    "profile_shapes_accepted": 6,
+    "profile_shapes_rejected": 0,
+    "pass": true,
+    "elapsed_s": 41.68153738975525,
+    "train_tps": 12997.1,
+    "active_tps": 13004.9,
+    "e2e_tps": 12988.6,
+    "final_loss": 9.70811e-06,
+    "validation_loss": null,
+    "training_tokens": 512000.0,
+    "vram_peak_bytes": 1910964224.0,
+    "mfu_pct_attn_included": 44.83607587446154,
+    "mfu_pct_6n": 43.52564826584616,
+    "flops_per_token_useful": 336345600,
+    "peak_tflops_nominal": 9.75,
+    "thermal_verdict": {
+      "hotspot_max_c": 100.0,
+      "core_max_c": 63.0,
+      "core_min_c": 40.0,
+      "power_max_w": 197.0,
+      "core_mhz_max": 1961.0,
+      "hotspot_over_104": false,
+      "fan_control_verified": false,
+      "fan_action": "none_verified_path",
+      "exception_applied": false
+    },
+    "log": "D:\\MomentumBioCompute\\campaign\\training\\campaign-cand-57-confirm500\\train.log",
+    "locked_voltage_mv": 1144
+  },
+  "gemm_rows_summary": [
+    {
+      "shape": [
+        1024,
+        640,
+        640,
+        2
+      ],
+      "gflops": 1934.37,
+      "rel_rms_error": 4.74586e-07,
+      "median_ms": 0.43366
+    },
+    {
+      "shape": [
+        1024,
+        1920,
+        640,
+        2
+      ],
+      "gflops": 2117.23,
+      "rel_rms_error": 4.74062e-07,
+      "median_ms": 1.18862
+    },
+    {
+      "shape": [
+        1024,
+        2560,
+        640,
+        6
+      ],
+      "gflops": 2126.58,
+      "rel_rms_error": 4.73608e-07,
+      "median_ms": 1.57786
+    },
+    {
+      "shape": [
+        1024,
+        640,
+        2560,
+        6
+      ],
+      "gflops": 2233.95,
+      "rel_rms_error": 9.43721e-07,
+      "median_ms": 1.50202
+    },
+    {
+      "shape": [
+        1024,
+        8000,
+        640,
+        2
+      ],
+      "gflops": 4718.98,
+      "rel_rms_error": 4.73753e-07,
+      "median_ms": 2.22204
+    },
+    {
+      "shape": [
+        640,
+        2560,
+        1024,
+        1
+      ],
+      "gflops": 2547.48,
+      "rel_rms_error": 5.97871e-07,
+      "median_ms": 1.31716
+    },
+    {
+      "shape": [
+        2560,
+        640,
+        1024,
+        1
+      ],
+      "gflops": 2509.31,
+      "rel_rms_error": 5.98591e-07,
+      "median_ms": 1.3372
+    },
+    {
+      "shape": [
+        640,
+        640,
+        1024,
+        1
+      ],
+      "gflops": 2316.4,
+      "rel_rms_error": 5.96229e-07,
+      "median_ms": 0.36214
+    },
+    {
+      "shape": [
+        1920,
+        640,
+        1024,
+        1
+      ],
+      "gflops": 2523.55,
+      "rel_rms_error": 5.98055e-07,
+      "median_ms": 0.99724
+    },
+    {
+      "shape": [
+        8000,
+        640,
+        1024,
+        1
+      ],
+      "gflops": 6048.2,
+      "rel_rms_error": 5.98305e-07,
+      "median_ms": 1.7337
+    },
+    {
+      "shape": [
+        1024,
+        2560,
+        640,
+        0
+      ],
+      "gflops": 2353.51,
+      "rel_rms_error": 4.74354e-07,
+      "median_ms": 1.42572
+    },
+    {
+      "shape": [
+        1024,
+        640,
+        2560,
+        0
+      ],
+      "gflops": 2514.87,
+      "rel_rms_error": 9.44544e-07,
+      "median_ms": 1.33424
+    },
+    {
+      "shape": [
+        1024,
+        640,
+        640,
+        0
+      ],
+      "gflops": 2102.41,
+      "rel_rms_error": 4.74514e-07,
+      "median_ms": 0.399
+    },
+    {
+      "shape": [
+        1024,
+        640,
+        1920,
+        0
+      ],
+      "gflops": 2481.69,
+      "rel_rms_error": 8.1773e-07,
+      "median_ms": 1.01406
+    },
+    {
+      "shape": [
+        1024,
+        640,
+        8000,
+        0
+      ],
+      "gflops": 4964.14,
+      "rel_rms_error": 1.66873e-06,
+      "median_ms": 2.1123
+    }
+  ]
+}
