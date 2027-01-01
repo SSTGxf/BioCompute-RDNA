@@ -491,3 +491,10 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME convergence_batch_unit COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_convergence.py")
   add_test(NAME convergence_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_convergence_native.py" "$<TARGET_FILE:biocompute_apex_v2>" "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
+
+# Genesis Phase II Div I: offline kernel registry / memory planning (no GPU).
+add_executable(genesis_registry_test tests/test_genesis_registry.cpp)
+add_test(NAME genesis_registry COMMAND genesis_registry_test)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME genesis_registry_py COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_genesis_registry.py")
+endif()
